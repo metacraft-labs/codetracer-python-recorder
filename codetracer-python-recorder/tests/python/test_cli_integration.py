@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from .support.recorder_env import with_recorder_on_path
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -84,9 +86,9 @@ def _run_cli(
 
 def _prepare_env() -> dict[str, str]:
     env = os.environ.copy()
-    pythonpath = env.get("PYTHONPATH", "")
-    root = str(REPO_ROOT)
-    env["PYTHONPATH"] = root if not pythonpath else os.pathsep.join([root, pythonpath])
+    # The source tree, or the installed wheel under the repro graph:
+    # support/recorder_env.py says which and why.
+    with_recorder_on_path(env, REPO_ROOT)
     # Ensure stale env vars from the harness don't leak into the child.
     env.pop("CODETRACER_PYTHON_RECORDER_OUT_DIR", None)
     env.pop("CODETRACER_PYTHON_RECORDER_DISABLED", None)

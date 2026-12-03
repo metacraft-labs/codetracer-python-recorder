@@ -132,7 +132,13 @@ package codetracer_python_recorder:
     let decoder = buildCtPrint(nimRoot)
     let decoderArtifact = ctPrintPath(nimRoot)
     let testInputs = nativeInputs & @[runtime, runtimeManifest, decoderArtifact, "codetracer-python-recorder/tests", "codetracer-pure-python-recorder", "tools/python-sdk/default.nix", ".git/index"]
-    let runtimeEnv = @[("PYTHONDONTWRITEBYTECODE", "1"), ("UV_PROJECT_ENVIRONMENT", root / runtime), ("PYO3_PYTHON", root / runtime / "bin/python"), ("CARGO_BUILD_JOBS", "2")]
+    # CODETRACER_PYTHON_RECORDER_TEST_INSTALLED: the suites that run the
+    # recorder in a child process put the source tree first on PYTHONPATH,
+    # which `just test` satisfies by building the extension in place. This
+    # graph never does; it installs the wheel it built into `runtime`, so it
+    # asks the suites to import that wheel instead
+    # (tests/python/support/recorder_env.py).
+    let runtimeEnv = @[("PYTHONDONTWRITEBYTECODE", "1"), ("UV_PROJECT_ENVIRONMENT", root / runtime), ("PYO3_PYTHON", root / runtime / "bin/python"), ("CARGO_BUILD_JOBS", "2"), ("CODETRACER_PYTHON_RECORDER_TEST_INSTALLED", "1")]
     let nextestCall = publicCliCall("python-recorder-uv-sdk", "python-recorder-uv-sdk", "", "python.native-tests", @[
       cliArgSeq("args", @["run", "--no-sync", "cargo", "nextest", "run", "--manifest-path", "codetracer-python-recorder/Cargo.toml", "--workspace", "--no-default-features"], kind = cpkPositional)])
     let nativeTests = buildAction("python.native-tests", nextestCall, deps = @[runtimeAssembly.id, decoder.id],
