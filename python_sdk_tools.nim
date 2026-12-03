@@ -1,5 +1,13 @@
 ## The three tools of this repository's build SDK: the Python 3.12
-## interpreter (with the setuptools and wheel build backend), uv and maturin.
+## interpreter, uv and maturin.
+##
+## The wheel builds do not take their PEP 517 backends from here. setuptools,
+## wheel and maturin are the `build` dependency group of pyproject.toml,
+## pinned in uv.lock, and ``repro.nim`` installs that group into an
+## environment of this interpreter (``uvLockedGroupEnv``) and builds both
+## wheels from it. The Nix SDK's interpreter still carries setuptools and
+## wheel, and the SDK still carries maturin, for the helper frontends in
+## ``tools/``, which validate the SDK through them.
 ##
 ## On Linux and macOS each one is a view of the single Nix SDK that
 ## ``tools/python-sdk/default.nix`` builds from this repository's own
@@ -28,9 +36,9 @@
 ## These arms provision the tools only. The graph's helper frontends in
 ## ``tools/`` still validate the SDK through the Nix SDK's identity marker
 ## (``RECORDER_TEST_BUILD_SDK`` and ``codetracer-python-sdk-identity.json``
-## under ``/nix/store``), and the python-build-standalone archive ships pip
-## without the setuptools and wheel build backend the Nix SDK's interpreter
-## carries, so the Windows graph is not yet qualified.
+## under ``/nix/store``), so the Windows graph is not yet qualified. The
+## python-build-standalone archive carries no setuptools or wheel, which no
+## longer matters to the wheel builds: their backends come from uv.lock.
 import blake3
 import repro_project_dsl
 

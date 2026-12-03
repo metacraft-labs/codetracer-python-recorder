@@ -92,7 +92,7 @@ def provision(args):
     if scratch.exists():shutil.rmtree(scratch)
     cache.mkdir(parents=True);scratch.mkdir(parents=True)
     environment=dict(os.environ,UV_CACHE_DIR=str(cache),UV_PROJECT_ENVIRONMENT=str(scratch/"venv"),PYTHONDONTWRITEBYTECODE="1")
-    command=[str(sdk/"bin/uv"),"sync","--locked","--all-groups","--no-install-workspace","--no-build","--python",str(sdk/"bin/python"),"--no-managed-python","--no-python-downloads"]
+    command=[str(sdk/"bin/uv"),"sync","--locked","--all-groups","--no-group","build","--no-install-workspace","--no-build","--python",str(sdk/"bin/python"),"--no-managed-python","--no-python-downloads"]
     subprocess.run(command,cwd=root,env=environment,check=True)
     if digest(lock)!=before:raise RuntimeError("locked external provisioning mutated uv.lock")
     manifest.parent.mkdir(parents=True,exist_ok=True)

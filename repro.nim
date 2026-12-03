@@ -8,6 +8,7 @@
 ## documented immutable766 network-monitor loss rather than bypassing it.
 import std/os
 import repro_project_dsl
+import repro_project_dsl/uv_locked_env
 import python_sdk_tools
 import "../codetracer-trace-format-nim/build_writer_artifacts"
 
@@ -68,7 +69,7 @@ package codetracer_python_recorder:
     let base = ".repro/build/python-complete-graph"
     let root = activeProviderProjectRoot()
     let sdkInputs = @["tools/python-sdk/default.nix", "flake.lock", "nix/python.nix", ".python-version", "python_sdk_tools.nim", "repro.nim"]
-    var nativeRefs = @["python-recorder-python-sdk", "python-recorder-maturin-sdk", "cargo", "rustc", "nim", "nimble", "git", "capnp", "zstd"]
+    var nativeRefs = @["python-recorder-python-sdk", "cargo", "rustc", "nim", "nimble", "git", "capnp", "zstd"]
     when defined(linux): nativeRefs.add(@["gcc", "pkg-config", "openssl"])
     elif defined(macosx): nativeRefs.add(@["clang", "pkg-config", "openssl"])
     # uv, maturin and maturin's sdist mode all write into an existing `--out`
@@ -77,6 +78,19 @@ package codetracer_python_recorder:
     # therefore an opaque output (`removeBeforeRun`): the engine removes it
     # before the action runs, so nothing an earlier run left there, such as a
     # wheel built under another platform tag, survives into this run.
+    # The PEP 517 backends of both wheels -- setuptools and wheel for the pure
+    # recorder, maturin for the native one -- are the `build` dependency
+    # group of pyproject.toml, pinned with their hashes in uv.lock. This
+    # action installs that group, and nothing else, into an environment of
+    # the SDK interpreter; the wheel actions below run against that
+    # environment, offline and without build isolation, so neither takes its
+    # backend from the package index or from the SDK interpreter's own
+    # site-packages.
+    let backendEnv = uvLockedGroupEnv("python.build-backend-env", base / "build-backend/env",
+      "python-recorder-uv-sdk", "python-recorder-python-sdk",
+      projectFiles = ["pyproject.toml", "codetracer-python-recorder/pyproject.toml", "codetracer-pure-python-recorder/pyproject.toml"])
+    let backendPython = root / backendEnv.python
+    let backendIsolation = uvLockedEnvIsolation()
     let archive = base / "pure/source.tar.gz"
     let archiveManifest = base / "pure/source-manifest.json"
     let stageCall = publicCliCall("python-recorder-python-sdk", "python-recorder-python-sdk", "", "python.pure-stage", @[
@@ -86,24 +100,25 @@ package codetracer_python_recorder:
       outputs = @[archive, archiveManifest], declaredOutputs = @[archive, archiveManifest],
       toolIdentityRefs = @["python-recorder-python-sdk", "git"], dependencyPolicy = automaticMonitorPolicy(), cacheable = false)
     let pureCall = publicCliCall("python-recorder-uv-sdk", "python-recorder-uv-sdk", "", "python.pure-wheel", @[
-      cliArgSeq("args", @["build", archive, "--wheel", "--out-dir", base / "pure/wheels", "--python", "python", "--no-build-isolation", "--no-managed-python", "--offline"], kind = cpkPositional)])
-    let pureWheel = buildAction("python.pure-wheel", pureCall, deps = @[stage.id],
-      inputs = sdkInputs & @[archive, archiveManifest], outputs = @[base / "pure/wheels"], declaredOutputs = @[base / "pure/wheels"], removeBeforeRun = @[base / "pure/wheels"],
-      scratchDirs = @[base / "pure/cache"], env = @[("UV_CACHE_DIR", root / base / "pure/cache")],
+      cliArgSeq("args", @["build", archive, "--wheel", "--out-dir", base / "pure/wheels", "--python", backendPython, "--no-build-isolation", "--no-managed-python", "--offline"], kind = cpkPositional)])
+    let pureWheel = buildAction("python.pure-wheel", pureCall, deps = @[stage.id, backendEnv.action.id],
+      inputs = sdkInputs & @[archive, archiveManifest, backendEnv.envDir], outputs = @[base / "pure/wheels"], declaredOutputs = @[base / "pure/wheels"], removeBeforeRun = @[base / "pure/wheels"],
+      scratchDirs = @[base / "pure/cache"], env = @[("UV_CACHE_DIR", root / base / "pure/cache")] & backendIsolation,
       toolIdentityRefs = @["python-recorder-uv-sdk", "python-recorder-python-sdk"], dependencyPolicy = automaticMonitorPolicy(), cacheable = false)
     let nativeInputs = sdkInputs & @["codetracer-python-recorder/Cargo.toml", "codetracer-python-recorder/Cargo.lock", "codetracer-python-recorder/pyproject.toml", "codetracer-python-recorder/README.md", "codetracer-python-recorder/LICENSE", "codetracer-python-recorder/src", "codetracer-python-recorder/codetracer_python_recorder", "../codetracer-trace-format/Cargo.toml", "../codetracer-trace-format/Cargo.lock", "../codetracer-trace-format/*/Cargo.toml", "../codetracer-trace-format/*/build.rs", "../codetracer-trace-format/*/src", "../codetracer-trace-format-nim/src", "../codetracer-trace-format-nim/build_ffi.nims", "../codetracer-trace-format-nim/build_ffi_flags.nim", "../codetracer-trace-format-nim/codetracer_trace_format.nimble"]
-    let nativeCall = publicCliCall("python-recorder-maturin-sdk", "python-recorder-maturin-sdk", "", "python.native-integration-wheel", @[
-      cliArgSeq("args", @["build", "--locked", "--manifest-path", "codetracer-python-recorder/Cargo.toml", "--features", "integration-test", "--interpreter", "python", "--out", base / "native-test/wheels"], kind = cpkPositional)])
-    let nativeWheel = buildAction("python.native-integration-wheel", nativeCall,
-      inputs = nativeInputs, outputs = @[base / "native-test/wheels"], declaredOutputs = @[base / "native-test/wheels"], removeBeforeRun = @[base / "native-test/wheels"],
-      scratchDirs = @[base / "native-test/cargo"], env = @[("CARGO_TARGET_DIR", root / base / "native-test/cargo"), ("CARGO_BUILD_JOBS", "2")],
+    # maturin is run as `python -m maturin` from the backend environment: the
+    # maturin wheel uv.lock pins carries the maturin executable, and its
+    # `__main__` runs it.
+    let nativeCall = inlineExecCall(@[backendPython, "-m", "maturin", "build", "--locked", "--manifest-path", "codetracer-python-recorder/Cargo.toml", "--features", "integration-test", "--interpreter", backendPython, "--out", base / "native-test/wheels"], root)
+    let nativeWheel = buildAction("python.native-integration-wheel", nativeCall, deps = @[backendEnv.action.id],
+      inputs = nativeInputs & @[backendEnv.envDir], outputs = @[base / "native-test/wheels"], declaredOutputs = @[base / "native-test/wheels"], removeBeforeRun = @[base / "native-test/wheels"],
+      scratchDirs = @[base / "native-test/cargo"], env = @[("CARGO_TARGET_DIR", root / base / "native-test/cargo"), ("CARGO_BUILD_JOBS", "2")] & backendIsolation,
       toolIdentityRefs = nativeRefs, dependencyPolicy = automaticMonitorPolicy(), cacheable = false)
-    let shippingCall = publicCliCall("python-recorder-maturin-sdk", "python-recorder-maturin-sdk", "", "python.shipping-wheel-sdist", @[
-      cliArgSeq("args", @["build", "--locked", "--manifest-path", "codetracer-python-recorder/Cargo.toml", "--release", "--sdist", "--interpreter", "python", "--out", base / "shipping/artifacts"], kind = cpkPositional)])
-    let shipping = buildAction("python.shipping-wheel-sdist", shippingCall,
-      inputs = nativeInputs & @["codetracer-python-recorder/tests"],
+    let shippingCall = inlineExecCall(@[backendPython, "-m", "maturin", "build", "--locked", "--manifest-path", "codetracer-python-recorder/Cargo.toml", "--release", "--sdist", "--interpreter", backendPython, "--out", base / "shipping/artifacts"], root)
+    let shipping = buildAction("python.shipping-wheel-sdist", shippingCall, deps = @[backendEnv.action.id],
+      inputs = nativeInputs & @["codetracer-python-recorder/tests", backendEnv.envDir],
       outputs = @[base / "shipping/artifacts"], declaredOutputs = @[base / "shipping/artifacts"], removeBeforeRun = @[base / "shipping/artifacts"],
-      scratchDirs = @[base / "shipping/cargo"], env = @[("CARGO_TARGET_DIR", root / base / "shipping/cargo"), ("CARGO_BUILD_JOBS", "2")],
+      scratchDirs = @[base / "shipping/cargo"], env = @[("CARGO_TARGET_DIR", root / base / "shipping/cargo"), ("CARGO_BUILD_JOBS", "2")] & backendIsolation,
       toolIdentityRefs = nativeRefs, dependencyPolicy = automaticMonitorPolicy(), cacheable = false)
     let sourceManifest = base / "source/identity.json"
     let identityCall = publicCliCall("python-recorder-python-sdk", "python-recorder-python-sdk", "", "python.source-identity", @[
