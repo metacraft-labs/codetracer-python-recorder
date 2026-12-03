@@ -153,7 +153,32 @@ package codetracer_python_recorder:
     # graph never does; it installs the wheel it built into `runtime`, so it
     # asks the suites to import that wheel instead
     # (tests/python/support/recorder_env.py).
-    let runtimeEnv = @[("PYTHONDONTWRITEBYTECODE", "1"), ("UV_PROJECT_ENVIRONMENT", root / runtime), ("PYO3_PYTHON", root / runtime / "bin/python"), ("CARGO_BUILD_JOBS", "2"), ("CODETRACER_PYTHON_RECORDER_TEST_INSTALLED", "1")]
+    let runtimeBaseEnv = @[("UV_PROJECT_ENVIRONMENT", root / runtime), ("PYO3_PYTHON", root / runtime / "bin/python"), ("CARGO_BUILD_JOBS", "2"), ("CODETRACER_PYTHON_RECORDER_TEST_INSTALLED", "1")]
+    # Bytecode. The runtime and the source tree are inputs of every action
+    # below, so no Python process may write `__pycache__` beside the modules
+    # it imports. The actions that only start the interpreter (cargo tests,
+    # the CLI guard, the Rust bench) forbid bytecode writes outright with
+    # PYTHONDONTWRITEBYTECODE.
+    #
+    # The pytest actions must not: pytest's assertion rewriter caches its
+    # rewritten modules only when `sys.dont_write_bytecode` is false
+    # (pytest 8.4 `_pytest/assertion/rewrite.py`, `exec_module`). Without a
+    # cache, every pytest process rewrites every test module and every
+    # assert-rewritten plugin package (anyio, pytest-cov) in Python, from
+    # scratch. The suites start recorded child pytest processes, and under
+    # `--no-framework-filters` the recorder traces each step of that
+    # rewriting, which took one such test from under 3 minutes to more than
+    # 90. They get PYTHONPYCACHEPREFIX instead, which keeps bytecode writes
+    # enabled but sends every `.pyc` to a separate tree; pytest writes its
+    # rewritten `.pyc` files there too (`get_cache_dir` honours
+    # `sys.pycache_prefix`). See
+    # https://docs.python.org/3/using/cmdline.html#envvar-PYTHONPYCACHEPREFIX
+    # The tree is a scratch directory of its action: the engine empties it
+    # before each run, and nothing written or read back under it is
+    # evidence, so the cache can neither leak between runs nor key one.
+    let runtimeEnv = runtimeBaseEnv & @[("PYTHONDONTWRITEBYTECODE", "1")]
+    let pytestPycache = base / "pytest-pycache"
+    let pyBenchPycache = base / "bench/python/pycache"
     let nextestCall = publicCliCall("python-recorder-uv-sdk", "python-recorder-uv-sdk", "", "python.native-tests", @[
       cliArgSeq("args", @["run", "--no-sync", "cargo", "nextest", "run", "--manifest-path", "codetracer-python-recorder/Cargo.toml", "--workspace", "--no-default-features"], kind = cpkPositional)])
     let nativeTests = buildAction("python.native-tests", nextestCall, deps = @[runtimeAssembly.id, decoder.id],
@@ -163,7 +188,7 @@ package codetracer_python_recorder:
     let pytestCall = publicCliCall("python-recorder-uv-sdk", "python-recorder-uv-sdk", "", "python.full-pytest", @[
       cliArgSeq("args", @["run", "--no-sync", "--group", "dev", "--group", "test", "--group", "web", "python", "-m", "pytest", "codetracer-python-recorder/tests/python", "codetracer-pure-python-recorder", "--basetemp", base / "pytest/tmp", "-o", "cache_dir=" & (base / "pytest/cache")], kind = cpkPositional)])
     let pytest = buildAction("python.full-pytest", pytestCall, deps = @[runtimeAssembly.id, decoder.id],
-      inputs = testInputs, scratchDirs = @[base / "pytest", ".repro/build/python-installed-wheel-tests"], env = runtimeEnv & @[("TMPDIR", root / base / "pytest"), ("UV_CACHE_DIR", root / base / "pytest/uv-cache"), ("PYTHONDONTWRITEBYTECODE", "1"), ("CODETRACER_TRACE_FILTER_PERF", "1"), ("CODETRACER_TRACE_FILTER_PERF_OUTPUT", root / base / "pytest/trace_filter_py.json")],
+      inputs = testInputs, scratchDirs = @[base / "pytest", pytestPycache, ".repro/build/python-installed-wheel-tests"], env = runtimeBaseEnv & @[("PYTHONPYCACHEPREFIX", root / pytestPycache), ("TMPDIR", root / base / "pytest"), ("UV_CACHE_DIR", root / base / "pytest/uv-cache"), ("CODETRACER_TRACE_FILTER_PERF", "1"), ("CODETRACER_TRACE_FILTER_PERF_OUTPUT", root / base / "pytest/trace_filter_py.json")],
       toolIdentityRefs = nativeRefs & @["python-recorder-uv-sdk", "bash"], dependencyPolicy = automaticMonitorPolicy(), cacheable = false)
     let guardCall = publicCliCall("bash", "bash", "", "python.cli-guard", @[
       cliArgSeq("args", @["codetracer-python-recorder/tests/verify-cli-convention-no-silent-skip.sh"], kind = cpkPositional)])
@@ -182,7 +207,7 @@ package codetracer_python_recorder:
       cliArgSeq("args", @["run", "--no-sync", "--group", "dev", "--group", "test", "python", "-m", "pytest", "codetracer-python-recorder/tests/python/perf/test_trace_filter_perf.py", "-q", "--basetemp", base / "bench/python/tmp", "-o", "cache_dir=" & (base / "bench/python/cache")], kind = cpkPositional)])
     let pyBench = buildAction("python.python-bench", pyBenchCall, deps = @[runtimeAssembly.id, decoder.id],
       inputs = testInputs, outputs = @[base / "bench/python/trace_filter_py.json"], declaredOutputs = @[base / "bench/python/trace_filter_py.json"],
-      scratchDirs = @[base / "bench/python/tmp", base / "bench/python/uv-cache", base / "bench/python/cache"], env = runtimeEnv & @[("TMPDIR", root / base / "bench/python/tmp"), ("UV_CACHE_DIR", root / base / "bench/python/uv-cache"), ("PYTHONDONTWRITEBYTECODE", "1"), ("CODETRACER_TRACE_FILTER_PERF", "1"), ("CODETRACER_TRACE_FILTER_PERF_OUTPUT", root / base / "bench/python/trace_filter_py.json")],
+      scratchDirs = @[base / "bench/python/tmp", base / "bench/python/uv-cache", base / "bench/python/cache", pyBenchPycache], env = runtimeBaseEnv & @[("PYTHONPYCACHEPREFIX", root / pyBenchPycache), ("TMPDIR", root / base / "bench/python/tmp"), ("UV_CACHE_DIR", root / base / "bench/python/uv-cache"), ("CODETRACER_TRACE_FILTER_PERF", "1"), ("CODETRACER_TRACE_FILTER_PERF_OUTPUT", root / base / "bench/python/trace_filter_py.json")],
       toolIdentityRefs = nativeRefs & @["python-recorder-uv-sdk"], dependencyPolicy = automaticMonitorPolicy(), cacheable = false)
     discard collect("default", @[shipping, pureWheel])
     discard collect("test", @[nativeTests, pytest, guard])
