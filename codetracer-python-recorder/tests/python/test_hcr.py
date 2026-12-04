@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from .support.recorder_env import with_recorder_on_path
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "hcr"
@@ -32,9 +34,9 @@ STEP_PATTERN = re.compile(
 
 def _prepare_env() -> dict[str, str]:
     env = os.environ.copy()
-    pythonpath = env.get("PYTHONPATH", "")
-    root = str(REPO_ROOT)
-    env["PYTHONPATH"] = root if not pythonpath else os.pathsep.join([root, pythonpath])
+    # The source tree, or the installed wheel under the repro graph:
+    # support/recorder_env.py says which and why.
+    with_recorder_on_path(env, REPO_ROOT)
     return env
 
 

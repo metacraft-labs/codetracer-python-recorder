@@ -55,6 +55,20 @@ test = [
   "codetracer-pure-python-recorder"
 ]
 
+# The PEP 517 build backends of the two members, locked in uv.lock like every
+# other dependency: setuptools (and wheel) for
+# codetracer-pure-python-recorder, maturin for codetracer-python-recorder.
+# The ranges are the members' own [build-system].requires; uv.lock holds the
+# exact versions and hashes. The repro graph installs this group alone into
+# its own environment and builds both wheels from it, offline and without
+# build isolation, so no wheel build takes its backend from the package index
+# or from the interpreter it happens to run on.
+build = [
+  "setuptools>=61",
+  "wheel",
+  "maturin>=1.5,<2",
+]
+
 # RS-M5 (Request Panel live sessions): the three web frameworks whose middleware
 # integration the recorder ships, plus an ASGI server to run the FastAPI demo
 # over real HTTP.  Needed by `tests/python/test_request_spans.py` and by

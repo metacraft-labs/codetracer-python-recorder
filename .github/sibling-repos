@@ -1,4 +1,10 @@
-# Cross-repo siblings cloned by setup-dev-env at workspace-lock-pinned
-# revisions (see codetracer-specs/Testing/Cross-Repo-CI-Integration.md).
+# Cross-repo siblings cloned by setup-dev-env at the revisions repro.lock pins
+# (see the `pinned:` block of repro.nim).
 codetracer-trace-format
 codetracer-trace-format-nim
+# The Nim packages the trace format requires (stew, results). The `repro
+# test` graph compiles ct-print from ../codetracer-trace-format-nim against
+# these two checkouts, because reprobuild gives a Nim compile no access to
+# ~/.nimble. nim-results is published under arnetheduck, not metacraft-labs.
+nim-stew
+arnetheduck/nim-results

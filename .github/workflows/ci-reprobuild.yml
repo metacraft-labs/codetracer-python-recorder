@@ -71,8 +71,10 @@ jobs:
 
       - name: Setup dev env (reprobuild flavor)
         # Also clones the siblings in .github/sibling-repos
-        # (codetracer-trace-format, codetracer-trace-format-nim) to
-        # ../<name> at the revisions this commit's repro.lock pins. The lock
+        # (codetracer-trace-format, codetracer-trace-format-nim, and the
+        # nim-stew and nim-results checkouts the `repro test` graph compiles
+        # ct-print against) to ../<name> at the revisions this commit's
+        # repro.lock pins. The lock
         # is the only record of which sibling revision this commit builds
         # against, so no step here clones a sibling by branch name.
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev

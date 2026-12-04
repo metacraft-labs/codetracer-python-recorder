@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 from .support.ctfs import find_ct_file, parse_ctfs_trace
+from .support.recorder_env import with_recorder_on_path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -78,10 +79,9 @@ def test_callback_that_releases_the_gil_does_not_hang_another_traced_thread(
     out_dir = tmp_path / "trace"
 
     env = os.environ.copy()
-    pythonpath = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = (
-        str(REPO_ROOT) if not pythonpath else os.pathsep.join([str(REPO_ROOT), pythonpath])
-    )
+    # The source tree, or the installed wheel under the repro graph:
+    # support/recorder_env.py says which and why.
+    with_recorder_on_path(env, REPO_ROOT)
     env.pop("CODETRACER_PYTHON_RECORDER_OUT_DIR", None)
     env.pop("CODETRACER_PYTHON_RECORDER_DISABLED", None)
 
