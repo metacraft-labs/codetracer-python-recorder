@@ -9,6 +9,7 @@
 import std/os
 import repro_project_dsl
 import repro_project_dsl/uv_locked_env
+import repro_dsl_stdlib/foreign_env
 import python_sdk_tools
 import "../codetracer-trace-format-nim/build_writer_artifacts"
 
@@ -28,7 +29,8 @@ package codetracer_python_recorder:
   # `dev-exec repro build|test` no longer appends `--tool-provisioning=path`
   # (metacraft-github-actions ecbf182, "honor the project's provisioning
   # mode"). On Linux and macOS it is "path", the mode every CI leg already
-  # ran in through that flag: the dev shell puts every declared tool on PATH.
+  # ran in through that flag: the flake dev shell that `devEnv:` below
+  # activates puts every declared tool on PATH.
   # The three python-recorder-*-sdk packages are the exception. Their only
   # Linux and macOS realisation is the Nix SDK of python_sdk_tools.nim, and
   # path mode never builds a tool from Nix, so the committed
@@ -94,9 +96,39 @@ package codetracer_python_recorder:
     "codetracer-trace-format-nim"
     "nim-stew"
     "nim-results"
-    # Cloned by launcher-integration.yml and publish-codetracer-pypi.yml.
+    # Cloned by launcher-integration.yml, publish-codetracer-pypi.yml and
+    # launcher-recorder-e2e.yml.
     "codetracer-launcher"
+    # Cloned by launcher-recorder-e2e.yml. That workflow calls codetracer's
+    # reusable launcher-recorder-e2e.yml, which builds the real `ct` desktop
+    # core and the native recorder next to this checkout and clones each of
+    # these at the revision this lock pins; it refuses a sibling the lock
+    # does not pin. Move codetracer with codetracer's `dev`, which the
+    # reusable workflow is taken from, and the other five with the revisions
+    # that codetracer revision's own repro.lock pins, so `ct` is built
+    # against the sources it was locked with.
+    "codetracer"
+    "codetracer-native-recorder"
+    "nim-everywhere"
+    "nim-acp"
+    "nim-agent-harbor"
+    "nim-agents"
   library codetracerPythonRecorder
+  # Path mode takes every tool from PATH, so on Linux and macOS this
+  # recipe's PATH has to be this repository's flake dev shell: the shell
+  # that `nix develop`, `just` and the dev shell's ZSTD_DEV_PREFIX come
+  # from, and the one setup-dev-env's `dev-exec` enters only through this
+  # block. Without it `repro build` ran with the runner's own PATH, which
+  # holds a Rust and Nim toolchain on some self-hosted hosts and none on
+  # others ("rustc requested by uses \"rustc >=1.85\" was not found in PATH
+  # while --tool-provisioning=path is active"). Windows has no dev shell;
+  # its tools come from their tarballs.
+  devEnv:
+    when not defined(windows):
+      useFlakeDevShell()
+
+    activity "default"
+
   build:
     let base = ".repro/build/python-complete-graph"
     let root = activeProviderProjectRoot()
