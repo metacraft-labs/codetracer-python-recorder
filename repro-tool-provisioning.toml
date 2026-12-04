@@ -1,0 +1,30 @@
+schema = "reprobuild.project.tool-provisioning.v1"
+
+# Where the three build-SDK tools of python_sdk_tools.nim come from, whatever
+# provisioning mode the command runs in.
+#
+# On Linux and macOS their only realisation is the Nix SDK that
+# tools/python-sdk/default.nix builds from this repository's flake.lock and
+# .python-version (`nixPackage`); they have no `path` arm, because the build
+# must run the interpreter, uv and maturin whose identity python_sdk_tools.nim
+# records, not whichever ones a PATH lists first. repro.nim's default mode on
+# those hosts is `path`, and path mode never builds a tool from Nix, so
+# without these entries `repro build` there stops with "no tool profile was
+# resolved for python-recorder-uv-sdk". They are realised from Nix instead,
+# while every other tool still comes from the dev shell's PATH.
+#
+# Windows has no entry: there the default mode is `tarball`, the mode the
+# SDK tools' Windows archives are declared in.
+#
+# A recipe cannot carry an override (it names the tools a project uses, not
+# where they come from), which is why this file exists beside repro.nim.
+
+[tool-provisioning.overrides.linux]
+python-recorder-python-sdk = "nix"
+python-recorder-uv-sdk = "nix"
+python-recorder-maturin-sdk = "nix"
+
+[tool-provisioning.overrides.macos]
+python-recorder-python-sdk = "nix"
+python-recorder-uv-sdk = "nix"
+python-recorder-maturin-sdk = "nix"

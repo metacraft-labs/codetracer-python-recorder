@@ -160,7 +160,7 @@ def assemble(args):
         raise RuntimeError("copied cache differs before UV mutation")
     environment=dict(os.environ,UV_CACHE_DIR=str(cache),UV_PROJECT_ENVIRONMENT=str(runtime),PYTHONDONTWRITEBYTECODE="1")
     uv=sdk/"bin/uv";commands=[]
-    commands.append(run(uv,["sync","--locked","--all-groups","--no-install-workspace","--no-build","--python",str(sdk/"bin/python"),"--no-managed-python","--no-python-downloads","--offline"],root,environment))
+    commands.append(run(uv,["sync","--locked","--all-groups","--no-group","build","--no-install-workspace","--no-build","--python",str(sdk/"bin/python"),"--no-managed-python","--no-python-downloads","--offline"],root,environment))
     python=runtime/("Scripts/python.exe" if os.name=="nt" else "bin/python")
     for item in [native,pure]:
         commands.append(run(uv,["pip","install","--python",str(python),"--no-deps","--no-build","--offline","--no-index",item["path"]],root,environment))

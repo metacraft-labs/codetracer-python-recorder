@@ -80,10 +80,17 @@ def lock_pinned_siblings(lock_text: str) -> set[str]:
 
 
 def declared_siblings(text: str) -> list[str]:
-    """Entries of ``.github/sibling-repos``: one name per line, ``#`` comments."""
+    """Names of the entries of ``.github/sibling-repos``.
+
+    One entry per line, ``#`` comments. An entry is ``name`` or
+    ``owner/name`` (clone-siblings' grammar, for a sibling published outside
+    metacraft-labs, such as ``arnetheduck/nim-results``); the lock's ``deps``
+    and the checkout directory use the bare ``name``, so that is what is
+    returned.
+    """
     names: list[str] = []
     for line in text.splitlines():
-        names.extend(line.split("#", 1)[0].split())
+        names.extend(entry.rsplit("/", 1)[-1] for entry in line.split("#", 1)[0].split())
     return names
 
 
@@ -289,7 +296,7 @@ jobs:
     "command",
     [
         "nix develop --command bash -c 'just test'",
-        "dev-exec just venv 3.12 dev",
+        "dev-exec just venv dev",
         "cargo build --release",
         "uv run cargo nextest run --workspace",
         "maturin build --release --out dist",
@@ -368,6 +375,13 @@ jobs:
         )
         == []
     )
+
+
+def test_declared_siblings_are_named_without_their_owner() -> None:
+    # A sibling published outside metacraft-labs is listed as owner/name, and
+    # the lock pins it under its bare name.
+    text = "# comment\ncodetracer-trace-format\narnetheduck/nim-results  # results\n"
+    assert declared_siblings(text) == ["codetracer-trace-format", "nim-results"]
 
 
 def test_sibling_list_parsing_keeps_an_expression_in_one_entry() -> None:

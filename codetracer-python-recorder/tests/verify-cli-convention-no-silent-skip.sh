@@ -49,7 +49,16 @@ fi
 # Ensure the editable package is importable.  When run from the venv
 # created by `just venv` / `uv sync`, the package is already on
 # sys.path; otherwise we fall back to the in-tree wrapper directory.
-export PYTHONPATH="${INNER_REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+#
+# The repro build graph sets CODETRACER_PYTHON_RECORDER_TEST_INSTALLED=1:
+# it tests the wheel it built and installed into the runtime environment,
+# and never builds the extension in place, so the in-tree wrapper would hide
+# that wheel behind a source package with no compiled module (or a stale
+# one). tests/python/support/recorder_env.py documents the same rule for the
+# Python suites.
+if [[ "${CODETRACER_PYTHON_RECORDER_TEST_INSTALLED:-}" != "1" ]]; then
+    export PYTHONPATH="${INNER_REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+fi
 
 run_cli() {
     "${PYTHON_BIN}" -m codetracer_python_recorder "$@"

@@ -344,6 +344,23 @@
 
           default = pkgs.mkShell {
             RECORDER_TEST_BUILD_SDK = "${recorderBuildSdk}";
+
+            # A prefix holding both zstd.h and libzstd, for reprobuild's path
+            # mode. That mode resolves programs from PATH, and a library has
+            # no program there, so reprobuild reads the prefix of the C
+            # library `zstd-dev` (declared in repro.nim for the ct-print edge)
+            # from this variable and checks include/zstd.h and lib/libzstd*
+            # under it. nixpkgs splits zstd into a `dev` output (the header)
+            # and an `out` output (the library), so the prefix joins the two.
+            # It is the same nixpkgs zstd as the one below, so the header
+            # matches the library this shell's compiler links.
+            ZSTD_DEV_PREFIX = pkgs.symlinkJoin {
+              name = "zstd-dev-prefix";
+              paths = [
+                pkgs.zstd.dev
+                pkgs.zstd.out
+              ];
+            };
             packages = [
               # The declared interpreter FIRST, so a bare `python3` in this
               # shell is the one ./.python-version names. It used to be
