@@ -12,6 +12,15 @@ import repro_project_dsl/uv_locked_env
 import python_sdk_tools
 import "../codetracer-trace-format-nim/build_writer_artifacts"
 
+# The sibling checkouts of the Nim packages the trace format's ``.nimble``
+# requires (``stew``, ``results``). ``ct-print`` is compiled against them and
+# against nothing else: reprobuild runs every Nim compile without access to
+# the host's ``~/.nimble``, so a compile that is not told where its packages
+# are fails with ``cannot open file: results``. Both are pinned in
+# ``repro.lock`` through the ``pinned:`` block below, so the compile reads
+# fixed revisions of them.
+const ctPrintNimDependencyRoots = ["../nim-stew", "../nim-results"]
+
 package codetracer_python_recorder:
   # Tool provisioning is declared here, not left to the caller. Reprobuild
   # refuses a recipe with `uses:` and no provisioning mode ("typed tool
@@ -19,12 +28,15 @@ package codetracer_python_recorder:
   # `dev-exec repro build|test` no longer appends `--tool-provisioning=path`
   # (metacraft-github-actions ecbf182, "honor the project's provisioning
   # mode"). On Linux and macOS it is "path", the mode every CI leg already
-  # ran in through that flag: the dev shell puts every declared tool on PATH,
-  # and the python-recorder-*-sdk packages are realised from their Nix SDK
-  # when PATH has none. On Windows it is "tarball": there is no dev shell and
-  # no Nix, so every declared tool, the three SDK tools of
-  # python_sdk_tools.nim included, is realised from the archive its package
-  # pins instead of taken from whatever the runner's PATH lists first. For
+  # ran in through that flag: the dev shell puts every declared tool on PATH.
+  # The three python-recorder-*-sdk packages are the exception. Their only
+  # Linux and macOS realisation is the Nix SDK of python_sdk_tools.nim, and
+  # path mode never builds a tool from Nix, so the committed
+  # repro-tool-provisioning.toml overrides them to "nix" on those two hosts
+  # only. On Windows it is "tarball": there is no dev shell and no Nix, so
+  # every declared tool, the three SDK tools of python_sdk_tools.nim
+  # included, is realised from the archive its package pins instead of
+  # taken from whatever the runner's PATH lists first. For
   # the ct-print edge's gcc that matters most: path mode takes the first
   # gcc.exe on PATH, which need not be a working MinGW gcc, while tarball mode
   # realises the pinned WinLibs gcc that the zstd-dev archive is built for.
@@ -64,6 +76,26 @@ package codetracer_python_recorder:
       "openssl"
     elif defined(windows):
       "gcc"
+  # The siblings this repository reads by path and CI clones next to the
+  # checkout, at the revision repro.lock pins for each (setup-dev-env and
+  # clone-siblings refuse a sibling the lock does not pin). None is named in
+  # `uses:`, because none is a tool the build provisions, so `pinned:`
+  # records each one in the lock at a fixed revision instead. A sibling left
+  # out here is dropped from the lock by the next refresh, and CI then has
+  # no revision to clone it at. The names are the bare repository names the
+  # lock's `deps` use.
+  pinned:
+    # Read by path (cloned through `.github/sibling-repos`): the crate's
+    # cargo `path` dependencies and the Nim FFI its build.rs compiles read
+    # `../codetracer-trace-format` and `../codetracer-trace-format-nim`, and
+    # the ct-print edge compiles against `../codetracer-trace-format-nim`,
+    # `../nim-stew` and `../nim-results` (`ctPrintNimDependencyRoots`).
+    "codetracer-trace-format"
+    "codetracer-trace-format-nim"
+    "nim-stew"
+    "nim-results"
+    # Cloned by launcher-integration.yml and publish-codetracer-pypi.yml.
+    "codetracer-launcher"
   library codetracerPythonRecorder
   build:
     let base = ".repro/build/python-complete-graph"
@@ -144,7 +176,16 @@ package codetracer_python_recorder:
       outputs = @[runtime, runtimeManifest], declaredOutputs = @[runtime, runtimeManifest], scratchDirs = @[base / "assembly"],
       toolIdentityRefs = @["python-recorder-python-sdk", "python-recorder-uv-sdk"], dependencyPolicy = automaticMonitorPolicy(), cacheable = false)
     const nimRoot = "../codetracer-trace-format-nim"
-    let decoder = buildCtPrint(nimRoot)
+    # Absolute and normalized, as `buildCtPrint` requires; it passes each
+    # as a `--path:` and declares it an input of the compile. The provider
+    # also runs this body once while it starts up, with no project root to
+    # resolve them against; nothing that pass registers is kept, so it gets
+    # no directories instead of relative ones the constructor would refuse.
+    var ctPrintNimDependencyDirs: seq[string] = @[]
+    if not providerStartupBodyActive():
+      for dependencyRoot in ctPrintNimDependencyRoots:
+        ctPrintNimDependencyDirs.add(normalizedPath(root / dependencyRoot))
+    let decoder = buildCtPrint(nimRoot, nimDependencyDirs = ctPrintNimDependencyDirs)
     let decoderArtifact = ctPrintPath(nimRoot)
     let testInputs = nativeInputs & @[runtime, runtimeManifest, decoderArtifact, "codetracer-python-recorder/tests", "codetracer-pure-python-recorder", "tools/python-sdk/default.nix", ".git/index"]
     # CODETRACER_PYTHON_RECORDER_TEST_INSTALLED: the suites that run the
