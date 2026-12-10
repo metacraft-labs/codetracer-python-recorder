@@ -188,7 +188,6 @@ pub fn mark_span_coverage_on_installed_tracer(
     })?
 }
 
-/// Provide the session exit status to the active tracer if one is installed.
 /// Forward an uncaught exception to the installed tracer, if any (see
 /// [`Tracer::record_uncaught_exception`]). A no-op when nothing is installed.
 pub fn record_uncaught_exception(py: Python<'_>, exception: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -198,6 +197,7 @@ pub fn record_uncaught_exception(py: Python<'_>, exception: &Bound<'_, PyAny>) -
     Ok(())
 }
 
+/// Provide the session exit status to the active tracer if one is installed.
 pub fn update_exit_status(py: Python<'_>, exit_code: Option<i32>) -> PyResult<()> {
     if let Some(global) = callbacks::lock_global(py).as_mut() {
         global.tracer.set_exit_status(py, exit_code)?;
