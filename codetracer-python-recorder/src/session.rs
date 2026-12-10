@@ -11,7 +11,8 @@ use recorder_errors::{usage, ErrorCode};
 use crate::ffi;
 use crate::logging::init_rust_logging_with_default;
 use crate::monitoring::{
-    flush_installed_tracer, install_tracer, uninstall_tracer, update_exit_status,
+    flush_installed_tracer, install_tracer,
+    record_uncaught_exception as record_on_installed_tracer, uninstall_tracer, update_exit_status,
 };
 use crate::policy::policy_snapshot;
 use crate::runtime::{RuntimeTracer, TraceOutputPaths};
@@ -95,6 +96,22 @@ pub fn stop_tracing(exit_code: Option<i32>) -> PyResult<()> {
             ACTIVE.store(false, Ordering::SeqCst);
             Ok(())
         })
+    })
+}
+
+/// Record that `exception` escaped the recorded program and ends it.
+///
+/// The entry point calls this after writing the program's traceback to
+/// `sys.stderr` and before `stop_tracing`, so the trace ends with the
+/// traceback output followed by an `Error` event naming the exception, its
+/// message and where it was raised. A no-op when no session is active.
+#[pyfunction]
+pub fn record_uncaught_exception(exception: Bound<'_, PyAny>) -> PyResult<()> {
+    ffi::wrap_pyfunction("record_uncaught_exception", || {
+        if !ACTIVE.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        record_on_installed_tracer(exception.py(), &exception)
     })
 }
 

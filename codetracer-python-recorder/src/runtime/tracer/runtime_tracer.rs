@@ -14,9 +14,11 @@ use crate::runtime::assignment_reconstructor::AssignmentReconstructor;
 use crate::runtime::io_capture::{IoCaptureSettings, ScopedMuteIoCapture};
 use crate::runtime::line_snapshots::LineSnapshotStore;
 use crate::runtime::output_paths::TraceOutputPaths;
+use crate::runtime::source_bundle::bundle_sources;
+use crate::runtime::uncaught_exception::UncaughtException;
 use crate::runtime::value_encoder::encode_value_streaming;
 use crate::trace_filter::engine::TraceFilterEngine;
-use codetracer_trace_types::Line;
+use codetracer_trace_types::{EventLogKind, Line};
 use codetracer_trace_writer_nim::create_trace_writer;
 use codetracer_trace_writer_nim::trace_writer::TraceWriter;
 use codetracer_trace_writer_nim::StreamingValueEncoder;
@@ -252,6 +254,50 @@ impl RuntimeTracer {
             encode_value_streaming(py, &mut *self.writer, &mut self.streaming_encoder, &value);
         TraceWriter::register_return_cbor(&mut *self.writer, &cbor);
         self.session_exit.mark_emitted();
+    }
+
+    /// Append the `Error` event for an exception that ends the program.
+    ///
+    /// Output still buffered in the IO pipeline (above all the traceback
+    /// the entry point has just written to `sys.stderr`) is recorded first,
+    /// so the `Error` entry follows it: CodeTracer reports a run as failed
+    /// only when the trace's LAST event-log entry is an `Error` on the last
+    /// step. The event carries no step of its own; the writer attaches it to
+    /// the step the program was on when the exception escaped.
+    ///
+    /// A tracer already disabled by a recorder failure records nothing.
+    pub(super) fn emit_uncaught_exception(&mut self, exception: &Bound<'_, PyAny>) {
+        if self.lifecycle.encountered_failure() {
+            return;
+        }
+        self.flush_pending_io();
+        let report = UncaughtException::from_exception(exception);
+        TraceWriter::register_special_event(
+            &mut *self.writer,
+            EventLogKind::Error,
+            &report.metadata_json(),
+            &report.content(),
+        );
+        self.mark_event();
+    }
+
+    /// Copy every source file the trace refers to into the trace directory
+    /// (`<trace dir>/files/...`, see `source_bundle.rs`), so the trace can
+    /// be replayed where the program's checkout is absent. Best effort: a
+    /// source that cannot be copied is logged and skipped.
+    pub(super) fn bundle_recorded_sources(&self) {
+        let Some(outputs) = self.lifecycle.output_paths() else {
+            return;
+        };
+        let report = bundle_sources(outputs.root(), self.path_tables.source_paths());
+        let _mute = ScopedMuteIoCapture::new();
+        for (path, reason) in &report.skipped {
+            log::debug!(
+                "[RuntimeTracer] source {} not bundled: {}",
+                path.display(),
+                reason
+            );
+        }
     }
 
     /// Configure output files and write initial metadata records.

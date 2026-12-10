@@ -17,6 +17,7 @@ from .codetracer_python_recorder import (
     flush_tracing as _flush_backend,
     is_tracing as _is_tracing_backend,
     managed_upload_materialized_trace as _managed_upload_materialized_backend,
+    record_uncaught_exception as _record_uncaught_exception_backend,
     start_tracing as _start_backend,
     stop_tracing as _stop_backend,
 )
@@ -163,6 +164,19 @@ def flush() -> None:
     """Flush buffered trace data."""
     if _is_tracing_backend():
         _flush_backend()
+
+
+def record_uncaught_exception(exception: BaseException) -> None:
+    """Record that *exception* escaped the recorded program and ends it.
+
+    Appends an ``Error`` event (exception type, message and raising
+    location) to the active trace, after any output still buffered -- call
+    it once the program's traceback has been written to ``sys.stderr`` and
+    before :func:`stop`, so the trace ends with the traceback followed by
+    the error.  A no-op when no session is active.
+    """
+    if _is_tracing_backend():
+        _record_uncaught_exception_backend(exception)
 
 
 def _managed_upload_enabled() -> bool:

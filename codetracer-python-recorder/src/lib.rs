@@ -29,7 +29,9 @@ pub use crate::monitoring::{
     EventSet, Tracer,
 };
 pub use crate::runtime::autoformat;
-pub use crate::session::{flush_tracing, is_tracing, start_tracing, stop_tracing};
+pub use crate::session::{
+    flush_tracing, is_tracing, record_uncaught_exception, start_tracing, stop_tracing,
+};
 // RS-M5: the span-emission surface the WSGI / ASGI middleware call so a
 // recorded HTTP request lands in the container's span stream instead of a
 // `codetracer_spans.jsonl` sidecar.
@@ -183,6 +185,7 @@ fn codetracer_python_recorder(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyRes
     m.add_function(wrap_pyfunction!(stop_tracing, m)?)?;
     m.add_function(wrap_pyfunction!(is_tracing, m)?)?;
     m.add_function(wrap_pyfunction!(flush_tracing, m)?)?;
+    m.add_function(wrap_pyfunction!(record_uncaught_exception, m)?)?;
     m.add_function(wrap_pyfunction!(policy::configure_policy_py, m)?)?;
     m.add_function(wrap_pyfunction!(policy::py_configure_policy_from_env, m)?)?;
     m.add_function(wrap_pyfunction!(policy::py_policy_snapshot, m)?)?;

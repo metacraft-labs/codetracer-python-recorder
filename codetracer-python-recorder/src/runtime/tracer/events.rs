@@ -672,6 +672,16 @@ impl Tracer for RuntimeTracer {
         Ok(())
     }
 
+    fn record_uncaught_exception(
+        &mut self,
+        _py: Python<'_>,
+        exception: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let _trace_scope = self.lifecycle.trace_id_scope();
+        self.emit_uncaught_exception(exception);
+        Ok(())
+    }
+
     fn notify_failure(&mut self, _py: Python<'_>) -> PyResult<()> {
         self.mark_disabled();
         Ok(())
@@ -737,6 +747,7 @@ impl Tracer for RuntimeTracer {
                         );
                     });
                 }
+                self.bundle_recorded_sources();
                 if let Some(outputs) = self.lifecycle.output_paths() {
                     with_error_code(ErrorCode::TraceIncomplete, || {
                         log::warn!(
@@ -763,6 +774,7 @@ impl Tracer for RuntimeTracer {
         self.lifecycle
             .finalise(&mut *self.writer, &self.filter, &exit_summary)
             .map_err(ffi::map_recorder_error)?;
+        self.bundle_recorded_sources();
         self.function_ids.clear();
         self.filter.reset();
         self.io.clear_snapshots();

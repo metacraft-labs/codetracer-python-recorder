@@ -8,10 +8,12 @@ to convert recorded CTFS traces to JSON or other human-readable forms.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import runpy
 import sys
+import traceback
 from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
@@ -20,6 +22,7 @@ from typing import Iterable, Sequence
 from . import flush, policy_snapshot, start, stop
 from .auto_start import ENV_TRACE_FILTER
 from .formats import DEFAULT_FORMAT
+from .session import record_uncaught_exception
 
 
 # Per ``Recorder-CLI-Conventions.md`` §5, every recorder reads
@@ -507,6 +510,88 @@ def _run_unittest(unittest_args: list[str]) -> int:
         sys.argv = old_argv
 
 
+# Exit status of a script that dies of an uncaught exception, as CPython's
+# own ``python script.py`` reports it; ``KeyboardInterrupt`` exits the way
+# a shell reports a SIGINT death (128 + 2).
+_UNCAUGHT_EXCEPTION_EXIT = 1
+_KEYBOARD_INTERRUPT_EXIT = 130
+
+
+def _script_traceback(tb, script: Path):
+    """Return *tb* without the recorder's own frames above *script*.
+
+    The exception reaches the CLI through ``runpy``, so its traceback starts
+    with this module's and ``runpy``'s frames.  ``python script.py`` would
+    show none of them, and neither should the recorded program's stderr:
+    the traceback is cut to start at the first frame running *script*.
+    When no frame does (the script failed to compile, or was never found)
+    ``None`` is returned and only the exception itself is printed -- again
+    what ``python script.py`` prints.
+    """
+    try:
+        target = script.resolve()
+    except OSError:
+        target = script
+    while tb is not None:
+        filename = tb.tb_frame.f_code.co_filename
+        try:
+            if Path(filename).resolve() == target:
+                return tb
+        except (OSError, ValueError):
+            pass
+        tb = tb.tb_next
+    return None
+
+
+def _report_uncaught_exception(exc: BaseException, script: Path) -> int:
+    """Report *exc*, which ended *script*, while the recording still runs.
+
+    Doing this before the session stops is what puts the failure in the
+    trace: the traceback goes through ``sys.excepthook`` to ``sys.stderr``
+    (captured as ``WriteStderr`` output, and still shown on the terminal),
+    then the recorder appends the ``Error`` event naming the exception.
+    Left to propagate, the exception would only be printed by the
+    interpreter after the session had already been closed.
+
+    Returns the exit status ``python script.py`` would have ended with.
+    """
+    # The default hook prints ``exc.__traceback__`` and ignores its ``tb``
+    # argument when the exception already has one, so the trimmed traceback
+    # is attached to the exception itself.  The innermost frame -- the
+    # raising location the recorder reports -- is kept either way.
+    tb = _script_traceback(exc.__traceback__, script)
+    exc.__traceback__ = tb
+    try:
+        sys.excepthook(type(exc), exc, tb)
+    except Exception:  # noqa: BLE001  # pragma: no cover - a broken user hook
+        # A user-installed hook may raise anything; CPython then falls back
+        # to the default printer, and so does this.
+        traceback.print_exception(type(exc), exc, tb)
+    # A closed or detached stderr must not stop the error being recorded.
+    with contextlib.suppress(OSError, ValueError):
+        sys.stderr.flush()
+    record_uncaught_exception(exc)
+    if isinstance(exc, KeyboardInterrupt):
+        return _KEYBOARD_INTERRUPT_EXIT
+    return _UNCAUGHT_EXCEPTION_EXIT
+
+
+def _run_script(script: Path) -> int:
+    """Run *script* as ``__main__`` and return its exit status.
+
+    ``SystemExit`` propagates to the caller, which owns exit-code handling;
+    any other exception escaping the script is reported into the trace by
+    :func:`_report_uncaught_exception`.
+    """
+    try:
+        runpy.run_path(str(script), run_name="__main__")
+    except SystemExit:
+        raise
+    except BaseException as exc:  # noqa: BLE001 - whatever ends the script is reported
+        return _report_uncaught_exception(exc, script)
+    return 0
+
+
 def _run_target_without_recording(config: RecorderCLIConfig) -> int:
     """Execute the target script / test runner without starting the recorder.
 
@@ -625,6 +710,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     propagate_script_exit = bool(snapshot.get("propagate_script_exit"))
 
     exit_code: int | None = None
+    uncaught_exception = False
     recorder_failed = False
     try:
         try:
@@ -634,8 +720,8 @@ def main(argv: Iterable[str] | None = None) -> int:
             elif config.unittest_args is not None:
                 exit_code = _run_unittest(config.unittest_args)
             elif config.script:
-                runpy.run_path(str(config.script), run_name="__main__")
-                exit_code = 0
+                exit_code = _run_script(config.script)
+                uncaught_exception = exit_code != 0
             else:
                 # Should not happen due to argument validation
                 sys.stderr.write("No execution mode specified\n")
@@ -664,7 +750,11 @@ def main(argv: Iterable[str] | None = None) -> int:
     if recorder_failed:
         return 1
 
-    if propagate_script_exit:
+    # A script that died of an uncaught exception keeps the non-zero status
+    # it has always had (the exception used to propagate out of this
+    # function); only a script's own ``sys.exit`` status is subject to the
+    # propagate-script-exit policy.
+    if propagate_script_exit or uncaught_exception:
         return script_exit_code
 
     if script_exit_code != 0:
