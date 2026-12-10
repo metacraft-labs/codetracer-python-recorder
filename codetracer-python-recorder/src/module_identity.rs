@@ -46,6 +46,12 @@ fn strip_posix_prefix<'a>(path: &'a str, base: &str) -> Option<&'a str> {
         let mut remainder = &path[base.len()..];
         if remainder.starts_with('/') {
             remainder = &remainder[1..];
+        } else if !base.is_empty() && !base.ends_with('/') {
+            // `base` stops inside one of `path`'s components, as `/srv/app`
+            // does in `/srv/application/run.py`, so `path` is not under it.
+            // (The root, emptied above, and a `base` written with a trailing
+            // `/` already end at a separator.)
+            return None;
         }
         if remainder.is_empty() {
             None
