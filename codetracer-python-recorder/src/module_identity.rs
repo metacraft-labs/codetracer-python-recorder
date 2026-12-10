@@ -199,6 +199,130 @@ mod tests {
         let path = Path::new("src/lib/foo.py");
         assert_eq!(normalise_to_posix(path).as_deref(), Some("src/lib/foo.py"));
     }
+
+    #[test]
+    fn normalise_to_posix_keeps_root_and_parent_components() {
+        assert_eq!(
+            normalise_to_posix(Path::new("/srv/app/main.py")).as_deref(),
+            Some("/srv/app/main.py")
+        );
+        assert_eq!(
+            normalise_to_posix(Path::new("../lib/util.py")).as_deref(),
+            Some("../lib/util.py")
+        );
+        // `.` components carry no information and are dropped.
+        assert_eq!(
+            normalise_to_posix(Path::new("./pkg/./mod.py")).as_deref(),
+            Some("pkg/mod.py")
+        );
+        assert_eq!(normalise_to_posix(Path::new("")), None);
+    }
+
+    #[test]
+    fn module_from_relative_handles_packages_and_degenerate_paths() {
+        // A bare package directory maps to its dotted name.
+        assert_eq!(module_from_relative("pkg/sub").as_deref(), Some("pkg.sub"));
+        // Repeated or leading separators do not create empty segments.
+        assert_eq!(
+            module_from_relative("/pkg//mod.py").as_deref(),
+            Some("pkg.mod")
+        );
+        // A top-level `__init__.py` names no module.
+        assert_eq!(module_from_relative("__init__.py"), None);
+        assert_eq!(module_from_relative(""), None);
+        assert_eq!(module_from_relative("///"), None);
+    }
+
+    #[test]
+    fn is_valid_module_name_accepts_dotted_identifiers_only() {
+        for name in ["pkg", "pkg.mod", "_private", "pkg._impl.mod_2", "A1"] {
+            assert!(is_valid_module_name(name), "{name:?} should be valid");
+        }
+        for name in [
+            "",
+            ".",
+            "pkg.",
+            ".pkg",
+            "pkg..mod",
+            "my-pkg",
+            "pkg.my-mod",
+            "pkg mod",
+            "pkg/mod",
+        ] {
+            assert!(!is_valid_module_name(name), "{name:?} should be invalid");
+        }
+    }
+
+    #[test]
+    fn module_name_from_packages_names_a_package_by_its_init() {
+        let tmp = tempdir().expect("tempdir");
+        let pkg_dir = tmp.path().join("pkg");
+        fs::create_dir_all(&pkg_dir).expect("create pkg");
+        let init = pkg_dir.join("__init__.py");
+        fs::write(&init, "").expect("write __init__");
+
+        assert_eq!(
+            module_name_from_packages(init.as_path()).as_deref(),
+            Some("pkg")
+        );
+    }
+
+    #[test]
+    fn module_name_from_packages_rejects_non_identifier_names() {
+        let tmp = tempdir().expect("tempdir");
+        // A script whose stem is not an identifier cannot be imported.
+        let script = tmp.path().join("my-script.py");
+        fs::write(&script, "").expect("write script");
+        assert_eq!(module_name_from_packages(script.as_path()), None);
+
+        // A directory with `__init__.py` but a non-identifier name is not
+        // an importable package, so the walk stops below it.
+        let bad_pkg = tmp.path().join("my-pkg");
+        fs::create_dir_all(&bad_pkg).expect("create my-pkg");
+        fs::write(bad_pkg.join("__init__.py"), "").expect("write __init__");
+        let module = bad_pkg.join("mod.py");
+        fs::write(&module, "").expect("write module");
+        assert_eq!(
+            module_name_from_packages(module.as_path()).as_deref(),
+            Some("mod")
+        );
+    }
+
+    #[test]
+    fn module_name_from_sys_path_treats_empty_entry_as_cwd() {
+        Python::with_gil(|py| {
+            // `""` on sys.path means the current directory. Build the
+            // package under the cwd so no other sys.path root matches it.
+            let cwd = env::current_dir().expect("cwd");
+            let tmp = tempfile::Builder::new()
+                .prefix("ct_module_identity_")
+                .tempdir_in(&cwd)
+                .expect("tempdir in cwd");
+            let dir_name = tmp
+                .path()
+                .file_name()
+                .and_then(|n| n.to_str())
+                .expect("utf-8 dir name")
+                .to_string();
+            let pkg_dir = tmp.path().join("pkg");
+            fs::create_dir_all(&pkg_dir).expect("create pkg");
+            let module_path = pkg_dir.join("mod.py");
+            fs::write(&module_path, "").expect("write module");
+
+            let sys = py.import("sys").expect("import sys");
+            let sys_path = sys.getattr("path").expect("sys.path");
+            sys_path
+                .call_method1("insert", (0, ""))
+                .expect("insert empty entry");
+
+            let derived = module_name_from_sys_path(py, module_path.as_path());
+
+            sys_path
+                .call_method1("pop", (0,))
+                .expect("restore sys.path");
+            assert_eq!(derived, Some(format!("{dir_name}.pkg.mod")));
+        });
+    }
 }
 pub fn module_name_from_sys_path(py: Python<'_>, path: &Path) -> Option<String> {
     let absolute = normalise_to_posix(path)?;
