@@ -7,7 +7,7 @@
 //! therefore goes through [`PathTables`], which registers the file's real
 //! table before anything else can mention it.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use codetracer_trace_types::PathId;
@@ -24,6 +24,11 @@ pub(crate) struct PathTables {
     /// Files registered with the conventional table because their source
     /// could not be read; columns on them are clamped.
     conventional: HashSet<PathBuf>,
+    /// Every path handed to [`PathTables::register`], column-aware trace or
+    /// not: the source files the trace refers to, which the recorder copies
+    /// into the trace directory at finalisation (`source_bundle.rs`).
+    /// Ordered so the copy runs in a deterministic order.
+    sources: BTreeSet<PathBuf>,
 }
 
 impl PathTables {
@@ -38,6 +43,9 @@ impl PathTables {
     /// on it. A no-op outside a column-aware trace and for a path already
     /// registered.
     pub(crate) fn register(&mut self, writer: &mut dyn TraceWriter, path: &Path) {
+        if !self.sources.contains(path) {
+            self.sources.insert(path.to_path_buf());
+        }
         if !self.column_aware || self.registered.contains(path) {
             return;
         }
@@ -67,6 +75,11 @@ impl PathTables {
     pub(crate) fn intern(&mut self, writer: &mut dyn TraceWriter, path: &Path) -> PathId {
         self.register(writer, path);
         TraceWriter::ensure_path_id(writer, path)
+    }
+
+    /// The source files this trace refers to, in path order.
+    pub(crate) fn source_paths(&self) -> impl Iterator<Item = &Path> {
+        self.sources.iter().map(PathBuf::as_path)
     }
 
     /// The column a step on `path` is recorded at. A file registered with

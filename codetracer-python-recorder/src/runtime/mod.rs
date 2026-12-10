@@ -11,7 +11,9 @@ pub mod io_capture;
 mod line_snapshots;
 mod logging;
 mod output_paths;
+mod source_bundle;
 pub mod tracer;
+mod uncaught_exception;
 mod value_capture;
 mod value_encoder;
 

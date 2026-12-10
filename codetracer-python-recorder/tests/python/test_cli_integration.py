@@ -1016,3 +1016,83 @@ def test_output_from_synthetic_frames_names_the_nearest_source_file(tmp_path: Pa
     assert not [p for p in bundle["paths"] if p.startswith("<")], bundle["paths"]
     io = [e for e in bundle["events"] if e["kind"] == "io" and e.get("text") == "from a thread\n"]
     assert len(io) == 1, io
+
+
+def test_uncaught_exception_is_recorded_with_its_traceback_and_sources(
+    tmp_path: Path,
+) -> None:
+    """A program that dies of an uncaught exception leaves a trace that says
+    so: the traceback ``python main.py`` prints is recorded as ``WriteStderr``
+    output, an ``Error`` event naming the exception's type, message and
+    raising location is the trace's last event-log entry (on the last step,
+    which is how CodeTracer tells a failed run from a normal end), and the
+    recorded sources are copied to ``<out dir>/files/<absolute path>``."""
+    script = tmp_path / "main.py"
+    _write_script(
+        script,
+        textwrap.dedent(
+            """\
+            def mean(xs):
+                return sum(xs) / len(xs)
+
+
+            def main():
+                print("computing the mean")
+                values = []
+                print(mean(values))
+
+
+            main()
+            """
+        ),
+    )
+    trace_dir = tmp_path / "trace"
+    env = _prepare_env()
+    env["CODETRACER_TRACE_FORMAT"] = "ctfs"
+    result = _run_cli(
+        ["--out-dir", str(trace_dir), str(script)], cwd=tmp_path, env=env, check=False
+    )
+
+    # The run still fails the way ``python main.py`` does, traceback included.
+    assert result.returncode == 1, result.stderr
+    assert "computing the mean" in result.stdout
+    assert "ZeroDivisionError: division by zero" in result.stderr, result.stderr
+
+    bundle = json.loads(
+        subprocess.run(
+            [str(_ct_print_binary()), "--full", str(_find_ct_file(trace_dir))],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )
+    events = bundle["events"]
+    io_events = [e for e in events if e["kind"] == "io"]
+    observed = [(e["io_kind"], e.get("text")) for e in io_events]
+
+    # The traceback, as the program's stderr, without the recorder's frames.
+    stderr_text = "".join(e.get("text") or "" for e in io_events if e["io_kind"] == "WriteStderr")
+    assert stderr_text.startswith("Traceback (most recent call last):"), observed
+    assert ", line 2, in mean" in stderr_text, stderr_text
+    assert stderr_text.rstrip().endswith("ZeroDivisionError: division by zero"), stderr_text
+    assert "runpy" not in stderr_text, stderr_text
+    assert "codetracer_python_recorder" not in stderr_text, stderr_text
+
+    # The Error event: type, message and raising location, recorded last.
+    errors = [e for e in io_events if e["io_kind"] == "Error"]
+    assert len(errors) == 1, observed
+    error = errors[0]
+    assert io_events[-1] is error, observed
+    script_paths = [p for p in bundle["paths"] if Path(p).name == "main.py"]
+    assert len(script_paths) == 1, bundle["paths"]
+    recorded_script = script_paths[0]
+    assert error.get("text") == (
+        f'ZeroDivisionError: division by zero\n  File "{recorded_script}", line 2, in mean'
+    ), error
+    last_step = max(e["step_index"] for e in events if e["kind"] == "step")
+    assert error["step_id"] == last_step, (error, last_step)
+
+    # The recorded sources are bundled with the trace.
+    copy = trace_dir / "files" / Path(*Path(recorded_script).parts[1:])
+    assert copy.is_file(), sorted(str(p) for p in trace_dir.rglob("*"))
+    assert copy.read_text(encoding="utf-8") == script.read_text(encoding="utf-8")

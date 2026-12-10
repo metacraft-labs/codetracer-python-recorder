@@ -19,6 +19,7 @@ use crate::runtime::tracer::path_tables::PathTables;
 /// container.
 #[derive(Debug, Clone)]
 pub struct TraceOutputPaths {
+    root: PathBuf,
     events: PathBuf,
     format: TraceEventsFileFormat,
 }
@@ -36,9 +37,15 @@ impl TraceOutputPaths {
             _ => "trace.bin".to_string(),
         };
         Self {
+            root: root.to_path_buf(),
             events: root.join(events_name),
             format,
         }
+    }
+
+    /// The trace directory every output of the session is written below.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     pub fn events(&self) -> &Path {

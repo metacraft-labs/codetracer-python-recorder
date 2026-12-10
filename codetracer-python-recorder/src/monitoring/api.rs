@@ -155,6 +155,20 @@ pub trait Tracer: Send + Any {
         Ok(())
     }
 
+    /// Record that `exception` escaped the recorded program and ends it.
+    ///
+    /// Called by the entry point (the CLI) after the program's traceback has
+    /// been written to `sys.stderr` and before the session stops, so a
+    /// tracer can append its "program failed" record after that output.
+    /// Default is a no-op.
+    fn record_uncaught_exception(
+        &mut self,
+        _py: Python<'_>,
+        _exception: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        Ok(())
+    }
+
     /// Called on resumption of a generator/coroutine (not via throw()).
     fn on_py_resume(
         &mut self,
