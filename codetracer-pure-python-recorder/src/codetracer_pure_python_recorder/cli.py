@@ -1,6 +1,8 @@
 """CLI entrypoint for the owned pure-Python reference recorder."""
+
 import importlib.util
 from pathlib import Path
+import stat
 import sys
 from threading import RLock
 from types import ModuleType
@@ -11,12 +13,40 @@ _REFERENCE_LOCK = RLock()
 _reference: Optional[ModuleType] = None
 
 
+def _require_owned_regular_file(owned_path: Path) -> None:
+    """Refuse ``owned_path`` unless it is a regular file at its canonical path.
+
+    This runs *before* the module is executed. The post-load ownership check
+    in ``_owned_reference`` alone is too late: by the time it compares
+    ``module.__file__``, the module body has already run, so a ``trace.py``
+    symlink would have executed whatever file it points to.
+
+    ``lstat`` inspects the path itself without following a final symlink, so
+    a link (dangling or not), a directory, a FIFO or any other non-regular
+    entry is refused. Comparing with ``resolve()`` additionally refuses a path
+    that does not name itself canonically.
+    """
+    try:
+        mode = owned_path.lstat().st_mode
+    except FileNotFoundError:
+        raise ImportError(f"Owned recorder module is missing: {owned_path}") from None
+    except OSError as error:
+        raise ImportError(f"Cannot inspect owned recorder module: {owned_path}") from error
+    if not stat.S_ISREG(mode):
+        raise ImportError(f"Owned recorder module is not a regular file: {owned_path}")
+    try:
+        canonical = owned_path.resolve()
+    except (OSError, RuntimeError) as error:
+        raise ImportError(f"Cannot resolve owned recorder module: {owned_path}") from error
+    if canonical != owned_path:
+        raise ImportError(f"Owned recorder module is not at its canonical path: {owned_path}")
+
+
 def _owned_reference() -> ModuleType:
     global _reference
     owned_path = Path(__file__).resolve().parent.parent / "trace.py"
     with _REFERENCE_LOCK:
-        if not owned_path.is_file():
-            raise ImportError(f"Owned recorder module is missing: {owned_path}")
+        _require_owned_regular_file(owned_path)
         if _reference is not None:
             if Path(_reference.__file__).resolve() != owned_path:
                 raise ImportError("Cached recorder module does not belong to this package")
@@ -29,6 +59,8 @@ def _owned_reference() -> ModuleType:
         sys.modules[_REFERENCE_NAME] = module
         try:
             spec.loader.exec_module(module)
+            # Kept after the pre-load check above: it also catches a loader
+            # that reports a different file than the one that was checked.
             if Path(module.__file__).resolve() != owned_path:
                 raise ImportError("Loaded recorder module does not belong to this package")
             if not callable(getattr(module, "main", None)):
