@@ -140,7 +140,7 @@ fn parse_capture_io(value: &str) -> RecorderResult<(bool, bool)> {
 mod tests {
     #[cfg(test)]
     use super::*;
-    use crate::policy::model::{policy_snapshot, reset_policy_for_tests};
+    use crate::policy::model::{policy_snapshot, reset_policy_for_tests, RecorderPolicy};
 
     #[test]
     fn configure_policy_from_env_updates_fields() {
@@ -203,6 +203,150 @@ mod tests {
     #[test]
     fn parse_bool_rejects_invalid() {
         assert!(parse_bool("sometimes").is_err());
+    }
+
+    /// Apply a single env var through the public loader, starting from the
+    /// default policy, and return the resulting snapshot.
+    fn configure_with(key: &str, value: &str) -> RecorderResult<RecorderPolicy> {
+        reset_policy_for_tests();
+        std::env::set_var(key, value);
+        let result = configure_policy_from_env().map(|()| policy_snapshot());
+        std::env::remove_var(key);
+        result
+    }
+
+    /// Like [`configure_with`] but the value must be accepted.
+    fn accepted(key: &str, value: &str) -> RecorderPolicy {
+        let result = configure_with(key, value);
+        assert!(
+            result.is_ok(),
+            "{key}={value:?} should be accepted: {:?}",
+            result.as_ref().err()
+        );
+        result.expect("checked above")
+    }
+
+    #[test]
+    fn boolean_env_values_accept_every_documented_spelling() {
+        let _guard = EnvGuard::new();
+        // `require_trace` defaults to false, so every truthy spelling must
+        // visibly flip it on.
+        for raw in [
+            "1", "true", "TRUE", "t", "yes", "Yes", "y", " true\t", "\n1 ",
+        ] {
+            let snap = accepted(ENV_REQUIRE_TRACE, raw);
+            assert!(snap.require_trace, "{raw:?} should enable require_trace");
+        }
+        // `module_name_from_globals` defaults to true, so every falsy
+        // spelling must visibly flip it off.
+        for raw in ["0", "false", "False", "f", "no", "NO", "n", "  false  "] {
+            let snap = accepted(ENV_MODULE_NAME_FROM_GLOBALS, raw);
+            assert!(
+                !snap.module_name_from_globals,
+                "{raw:?} should disable module_name_from_globals"
+            );
+        }
+    }
+
+    #[test]
+    fn boolean_env_values_reject_unknown_spellings() {
+        let _guard = EnvGuard::new();
+        for raw in ["2", "maybe", "enabled", "yess"] {
+            let err = configure_with(ENV_JSON_ERRORS, raw)
+                .expect_err(&format!("{raw:?} must not parse as a boolean"));
+            assert_eq!(err.code, ErrorCode::InvalidPolicyValue, "{raw:?}");
+        }
+        // A rejected value leaves the policy untouched.
+        assert!(!policy_snapshot().json_errors);
+    }
+
+    #[test]
+    fn capture_io_env_maps_every_mode_to_the_documented_strategy() {
+        let _guard = EnvGuard::new();
+        // (raw value, expected (line_proxies, fd_fallback))
+        let cases: &[(&str, (bool, bool))] = &[
+            // Blank keeps the defaults (proxies on, fd mirror off).
+            ("", (true, false)),
+            ("   ", (true, false)),
+            // Off switches.
+            ("off", (false, false)),
+            ("OFF", (false, false)),
+            ("0", (false, false)),
+            ("false", (false, false)),
+            ("disable", (false, false)),
+            ("disabled", (false, false)),
+            ("none", (false, false)),
+            // On switches enable the proxies only.
+            ("1", (true, false)),
+            ("on", (true, false)),
+            ("true", (true, false)),
+            ("enable", (true, false)),
+            ("Enabled", (true, false)),
+            // Explicit strategy lists.
+            ("proxies", (true, false)),
+            ("proxy", (true, false)),
+            ("proxies+fd", (true, true)),
+            ("proxies,fd", (true, true)),
+            (" Proxies + FD ", (true, true)),
+            ("proxies,fd,", (true, true)),
+            // The fd mirror needs the proxies' ledger, so asking for it
+            // alone turns the proxies on too.
+            ("fd", (true, true)),
+            ("mirror", (true, true)),
+            ("fallback", (true, true)),
+        ];
+        for &(raw, expected) in cases {
+            let snap = accepted(ENV_CAPTURE_IO, raw);
+            assert_eq!(
+                (snap.io_capture.line_proxies, snap.io_capture.fd_fallback),
+                expected,
+                "CODETRACER_CAPTURE_IO={raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn capture_io_env_rejects_lists_without_a_strategy() {
+        let _guard = EnvGuard::new();
+        for raw in [",", "+", " , + ", "proxies,bogus", "stdout"] {
+            let err = configure_with(ENV_CAPTURE_IO, raw)
+                .expect_err(&format!("{raw:?} must be rejected"));
+            assert_eq!(err.code, ErrorCode::InvalidPolicyValue, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn on_recorder_error_env_is_case_and_whitespace_insensitive() {
+        let _guard = EnvGuard::new();
+        let snap = configure_with(ENV_ON_RECORDER_ERROR, "  DISABLE\n").expect("parse");
+        assert_eq!(snap.on_recorder_error, OnRecorderError::Disable);
+        let err = configure_with(ENV_ON_RECORDER_ERROR, "ignore").expect_err("unknown");
+        assert_eq!(err.code, ErrorCode::InvalidPolicyValue);
+    }
+
+    #[test]
+    fn blank_log_file_env_clears_a_configured_log_file() {
+        let _guard = EnvGuard::new();
+        reset_policy_for_tests();
+        let mut update = PolicyUpdate::default();
+        update.log_file = Some(PolicyPath::Value("/tmp/recorder.log".into()));
+        apply_policy_update(update);
+        assert!(policy_snapshot().log_file.is_some());
+
+        std::env::set_var(ENV_LOG_FILE, "   ");
+        configure_policy_from_env().expect("configure from env");
+        assert_eq!(policy_snapshot().log_file, None);
+    }
+
+    #[test]
+    fn log_level_env_is_trimmed_and_blank_clears_it() {
+        let _guard = EnvGuard::new();
+        let snap = configure_with(ENV_LOG_LEVEL, "  debug \n").expect("parse");
+        assert_eq!(snap.log_level.as_deref(), Some("debug"));
+
+        std::env::set_var(ENV_LOG_LEVEL, "  ");
+        configure_policy_from_env().expect("configure from env");
+        assert_eq!(policy_snapshot().log_level, None);
     }
 
     struct EnvGuard;

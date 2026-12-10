@@ -153,6 +153,101 @@ mod tests {
         reset_policy();
     }
 
+    /// Serialise with the other policy tests: the policy is process-global.
+    fn policy_lock() -> crate::policy::test_support::EnvGuard {
+        crate::policy::test_support::EnvGuard::new(&[])
+    }
+
+    fn io_capture_update(line_proxies: Option<bool>, fd_fallback: Option<bool>) -> PolicyUpdate {
+        let mut update = PolicyUpdate::default();
+        update.io_capture_line_proxies = line_proxies;
+        update.io_capture_fd_fallback = fd_fallback;
+        update
+    }
+
+    #[test]
+    fn disabling_line_proxies_also_disables_fd_fallback() {
+        let _lock = policy_lock();
+        reset_policy();
+        apply_policy_update(io_capture_update(Some(true), Some(true)));
+        let snap = policy_snapshot();
+        assert!(snap.io_capture.line_proxies);
+        assert!(snap.io_capture.fd_fallback);
+
+        // The fd mirror diffs against the proxies' ledger, so it cannot
+        // outlive them: turning the proxies off turns the mirror off too.
+        apply_policy_update(io_capture_update(Some(false), None));
+        let snap = policy_snapshot();
+        assert!(!snap.io_capture.line_proxies);
+        assert!(!snap.io_capture.fd_fallback);
+        reset_policy();
+    }
+
+    #[test]
+    fn fd_fallback_is_refused_while_line_proxies_are_off() {
+        let _lock = policy_lock();
+        reset_policy();
+        // Requested together with proxies off: the mirror stays off.
+        apply_policy_update(io_capture_update(Some(false), Some(true)));
+        let snap = policy_snapshot();
+        assert!(!snap.io_capture.line_proxies);
+        assert!(!snap.io_capture.fd_fallback);
+
+        // Requested on its own after proxies were turned off: still off.
+        apply_policy_update(io_capture_update(None, Some(true)));
+        assert!(!policy_snapshot().io_capture.fd_fallback);
+
+        // Once the proxies are back on, the mirror can be enabled.
+        apply_policy_update(io_capture_update(Some(true), Some(true)));
+        assert!(policy_snapshot().io_capture.fd_fallback);
+        reset_policy();
+    }
+
+    #[test]
+    fn policy_update_leaves_unset_fields_untouched() {
+        let _lock = policy_lock();
+        reset_policy();
+        let mut update = PolicyUpdate::default();
+        update.require_trace = Some(true);
+        update.log_level = Some("info".to_string());
+        update.log_file = Some(PolicyPath::Value(PathBuf::from("/tmp/a.log")));
+        apply_policy_update(update);
+
+        // An update that only touches `json_errors` keeps everything else.
+        let mut update = PolicyUpdate::default();
+        update.json_errors = Some(true);
+        apply_policy_update(update);
+
+        let snap = policy_snapshot();
+        assert!(snap.require_trace);
+        assert!(snap.json_errors);
+        assert_eq!(snap.log_level.as_deref(), Some("info"));
+        assert_eq!(snap.log_file.as_deref(), Some(Path::new("/tmp/a.log")));
+        reset_policy();
+    }
+
+    #[test]
+    fn clearing_log_file_and_blank_log_level_reset_them() {
+        let _lock = policy_lock();
+        reset_policy();
+        let mut update = PolicyUpdate::default();
+        update.log_level = Some("  warn  ".to_string());
+        update.log_file = Some(PolicyPath::Value(PathBuf::from("/tmp/a.log")));
+        apply_policy_update(update);
+        let snap = policy_snapshot();
+        assert_eq!(snap.log_level.as_deref(), Some("warn"));
+        assert!(snap.log_file.is_some());
+
+        let mut update = PolicyUpdate::default();
+        update.log_level = Some("   ".to_string());
+        update.log_file = Some(PolicyPath::Clear);
+        apply_policy_update(update);
+        let snap = policy_snapshot();
+        assert_eq!(snap.log_level, None);
+        assert_eq!(snap.log_file, None);
+        reset_policy();
+    }
+
     // Process-wide mutex serialising env-var-mutating tests.  Without
     // it, cargo test's default parallel execution lets two tests race
     // on the global env block (e.g. test A sets `CAPTURE_IO=proxies,fd`
