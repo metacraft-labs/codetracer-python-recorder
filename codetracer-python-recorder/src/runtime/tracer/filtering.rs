@@ -1,21 +1,29 @@
-//! Trace filter cache management for `RuntimeTracer`.
+//! Trace filter decisions for `RuntimeTracer`.
 //!
-//! Post-TF-M6 the per-code-object resolution cache lives inside CPython's
-//! native `co_extra` slot (see `crate::trace_filter::engine`).  This module
-//! therefore no longer maintains its own `HashMap<CodeId, Arc<ScopeResolution>>`
-//! mirror; it only tracks the coordinator-level decisions that don't have a
-//! cleaner home (synthetic-filename ignore set, module-name hints, telemetry
-//! counters) and delegates every scope resolution to the engine, which
-//! reads/writes `co_extra` directly.
+//! Everything the per-event callbacks need to know about a scope lives in
+//! its code object's `co_extra` slot (see `crate::trace_filter::engine`):
+//! the classifier's resolution, the skip bit, and the module hint captured
+//! at the scope's first `PY_START`. Once a scope is classified, deciding an
+//! event therefore takes one slot read and no hash lookup keyed by code id
+//! (spec § 6). This module turns that state into per-event decisions and
+//! keeps the filter telemetry. Its one table keyed by code id,
+//! `ignored_code_ids`, is consulted only for code objects that have no
+//! `co_extra` payload.
 
+pub(crate) use crate::code_object::is_real_filename;
 use crate::code_object::CodeObjectWrapper;
 use crate::logging::{record_dropped_event, with_error_code};
 use crate::runtime::io_capture::ScopedMuteIoCapture;
 use crate::runtime::value_capture::ValueFilterStats;
-use crate::trace_filter::engine::{ExecDecision, ScopeResolution, TraceFilterEngine, ValueKind};
+use crate::trace_filter::engine::{
+    CachedScope, ExecDecision, ModuleHint, ScopeResolution, TraceFilterEngine, ValueKind,
+};
 use pyo3::prelude::*;
+use recorder_errors::RecorderError;
 use serde_json::{self, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Filtering outcome for a code object.
@@ -25,19 +33,52 @@ pub(crate) enum TraceDecision {
     SkipAndDisable,
 }
 
+/// What the filter tells the per-event gate about a scope.
+pub(crate) struct ScopeDecision {
+    /// Whether to record the scope's events.
+    pub(crate) decision: TraceDecision,
+    /// The scope's filter resolution, for a traced scope. `None` without a
+    /// filter engine or when classifying the scope failed.
+    pub(crate) resolution: Option<Arc<ScopeResolution>>,
+}
+
+impl ScopeDecision {
+    fn trace(resolution: Option<Arc<ScopeResolution>>) -> Self {
+        Self {
+            decision: TraceDecision::Trace,
+            resolution,
+        }
+    }
+
+    fn skip() -> Self {
+        Self {
+            decision: TraceDecision::SkipAndDisable,
+            resolution: None,
+        }
+    }
+
+    fn from_cached(scope: CachedScope) -> Self {
+        if scope.skip() {
+            Self::skip()
+        } else {
+            Self::trace(Some(scope.into_resolution()))
+        }
+    }
+}
+
 /// Coordinates trace filter execution, caching, and telemetry.
 pub(crate) struct FilterCoordinator {
     engine: Option<Arc<TraceFilterEngine>>,
     /// Codes the tracer has permanently disabled (synthetic filenames,
-    /// filter-skipped scopes, attribute-lookup failures, ...). Lookup is
-    /// O(1) and the set is small (one entry per ignored code object,
-    /// freed when the tracer resets).
+    /// filter-skipped scopes, attribute-lookup failures, ...), one entry per
+    /// code object, freed when the tracer resets. A code object's
+    /// `co_extra` payload carries the same decision as its skip bit, so the
+    /// set is consulted only for code objects without one: no filter
+    /// engine, no `co_extra` slot, or a failed classification.
     ignored_code_ids: HashSet<usize>,
-    /// Frame-globals `__name__` captured at `on_py_start`. Forwarded to
-    /// the classifier so package selectors resolve correctly even when
-    /// the filename doesn't lie under a `__init__.py`-style package tree.
-    module_name_hints: HashMap<usize, String>,
     stats: FilterStats,
+    #[cfg(test)]
+    hash_probes: HashProbeCounters,
 }
 
 impl FilterCoordinator {
@@ -45,39 +86,46 @@ impl FilterCoordinator {
         Self {
             engine,
             ignored_code_ids: HashSet::new(),
-            module_name_hints: HashMap::new(),
             stats: FilterStats::default(),
+            #[cfg(test)]
+            hash_probes: HashProbeCounters::default(),
         }
+    }
+
+    /// Test-only: the hash-table operations keyed by code id made so far.
+    #[cfg(test)]
+    pub(crate) fn hash_probes(&self) -> HashProbes {
+        self.hash_probes.snapshot()
     }
 
     pub(crate) fn engine(&self) -> Option<&Arc<TraceFilterEngine>> {
         self.engine.as_ref()
     }
 
-    /// Fast-path resolution lookup intended for per-event callers.
+    /// The filter resolution for `code`, for callers outside the per-event
+    /// path (function registration). Classifies and caches the scope if no
+    /// event has done so yet.
     ///
-    /// Per spec § 6 this MUST avoid a hash lookup keyed by `code_id`.
-    /// The lookup is delegated to the engine, which reads CPython's
-    /// `co_extra` slot — one CPython call, no hashes.
-    ///
-    /// Returns `None` when filtering is disabled or when the code object
-    /// has not yet been classified (which in practice never happens after
-    /// `on_py_start` runs, because that path always calls `decide` which
-    /// populates the cache).
+    /// Returns `None` when filtering is disabled or classification fails.
     pub(crate) fn cached_resolution(
         &self,
         py: Python<'_>,
         code: &CodeObjectWrapper,
     ) -> Option<Arc<ScopeResolution>> {
         let engine = self.engine.as_ref()?;
-        // `engine.resolve` returns a cached entry from `co_extra` on hit;
-        // on miss it classifies and stores.  Either way the cost is one
-        // `_PyCode_GetExtra` call on the hot path.
-        let hint = self.module_name_hints.get(&code.id()).map(|s| s.as_str());
-        match engine.resolve(py, code, hint) {
-            Ok(resolution) => Some(resolution),
-            Err(_) => None,
-        }
+        engine.resolve(py, code, None).ok()
+    }
+
+    /// The module hint of `code`'s scope: `__name__` from its frame globals,
+    /// captured at the scope's first `PY_START`. The hint is kept in the
+    /// filter engine's `co_extra` payload, so there is none without an
+    /// engine.
+    pub(crate) fn module_name_hint(
+        &self,
+        py: Python<'_>,
+        code: &CodeObjectWrapper,
+    ) -> Option<String> {
+        self.engine.as_ref()?.module_hint(py, code)
     }
 
     pub(crate) fn summary_json(&self) -> serde_json::Value {
@@ -88,28 +136,14 @@ impl FilterCoordinator {
         self.stats.values_mut()
     }
 
-    pub(crate) fn set_module_name_hint(&mut self, code_id: usize, hint: Option<String>) {
-        match hint {
-            Some(value) => {
-                self.module_name_hints.insert(code_id, value);
-            }
-            None => {
-                self.module_name_hints.remove(&code_id);
-            }
-        }
-    }
-
-    pub(crate) fn module_name_hint(&self, code_id: usize) -> Option<String> {
-        self.module_name_hints.get(&code_id).cloned()
-    }
-
     pub(crate) fn clear_caches(&mut self) {
         self.ignored_code_ids.clear();
-        // Note: the per-code-object resolutions stashed in `co_extra` are
-        // owned by CPython and freed via the registered `freefunc` when
-        // the code object itself is destroyed. We deliberately do not
-        // attempt to walk every live code object to clear those slots
-        // here — that would be O(every Python code object ever loaded).
+        // Note: the per-code-object state stashed in `co_extra` is owned by
+        // CPython and freed via the registered `freefunc` when the code
+        // object itself is destroyed. We deliberately do not attempt to
+        // walk every live code object to clear those slots here — that
+        // would be O(every Python code object ever loaded). The state stays
+        // valid: it is bound to the engine that wrote it.
     }
 
     pub(crate) fn reset(&mut self) {
@@ -117,18 +151,90 @@ impl FilterCoordinator {
         self.stats.reset();
     }
 
-    pub(crate) fn decide(&mut self, py: Python<'_>, code: &CodeObjectWrapper) -> TraceDecision {
+    /// Decide whether to record an event of `code` other than its
+    /// `PY_START`.
+    ///
+    /// Once the scope is classified, this is one read of the code object's
+    /// `co_extra` slot and no hash lookup (spec § 6). The scope's first
+    /// event classifies it.
+    pub(crate) fn decide(&mut self, py: Python<'_>, code: &CodeObjectWrapper) -> ScopeDecision {
+        self.decide_scope(py, code, None::<fn() -> Option<String>>)
+    }
+
+    /// Decide whether to record a `PY_START` of `code`, as
+    /// [`Self::decide`] does.
+    ///
+    /// `capture_hint` reads `__name__` from the frame globals. It runs at
+    /// the scope's first `PY_START` only; the hint it returns steers package
+    /// selectors when that `PY_START` classifies the scope, and is kept in
+    /// the scope's `co_extra` payload (see [`Self::module_name_hint`]).
+    pub(crate) fn decide_at_start(
+        &mut self,
+        py: Python<'_>,
+        code: &CodeObjectWrapper,
+        capture_hint: impl FnOnce() -> Option<String>,
+    ) -> ScopeDecision {
+        self.decide_scope(py, code, Some(capture_hint))
+    }
+
+    fn decide_scope<F: FnOnce() -> Option<String>>(
+        &mut self,
+        py: Python<'_>,
+        code: &CodeObjectWrapper,
+        capture_hint: Option<F>,
+    ) -> ScopeDecision {
+        if let Some(engine) = &self.engine {
+            if let Some(scope) = engine.cached_scope(py, code) {
+                if let Some(capture_hint) = capture_hint {
+                    if !scope.module_hint_captured() {
+                        // The scope's first event was not its PY_START
+                        // (tracing began while it was running): its hint is
+                        // captured now, once.
+                        engine.record_module_hint(py, code, capture_hint());
+                    }
+                }
+                return ScopeDecision::from_cached(scope);
+            }
+        }
+        self.classify(py, code, capture_hint)
+    }
+
+    /// The slow path, for a scope's first event and for code objects without
+    /// a `co_extra` payload: classify the scope, decide, and record the
+    /// telemetry of a skip once.
+    fn classify<F: FnOnce() -> Option<String>>(
+        &mut self,
+        py: Python<'_>,
+        code: &CodeObjectWrapper,
+        capture_hint: Option<F>,
+    ) -> ScopeDecision {
         let code_id = code.id();
+        #[cfg(test)]
+        self.hash_probes.count(&self.hash_probes.ignored_code_ids);
         if self.ignored_code_ids.contains(&code_id) {
-            return TraceDecision::SkipAndDisable;
+            return ScopeDecision::skip();
         }
 
-        if let Some(resolution) = self.resolve(py, code) {
-            if resolution.exec() == ExecDecision::Skip {
-                self.mark_ignored(code_id);
-                self.stats.record_skip();
-                record_dropped_event("filter_scope_skip");
-                return TraceDecision::SkipAndDisable;
+        if let Some(engine) = &self.engine {
+            let module_hint = match capture_hint {
+                Some(capture_hint) => ModuleHint::Captured(capture_hint()),
+                None => ModuleHint::Unknown,
+            };
+            match engine.classify_scope(py, code, module_hint) {
+                Ok(scope) if scope.skip() => {
+                    if scope.resolution().exec() == ExecDecision::Skip {
+                        self.stats.record_skip();
+                        record_dropped_event("filter_scope_skip");
+                    } else {
+                        record_dropped_event("synthetic_filename");
+                    }
+                    self.mark_ignored(code_id);
+                    return ScopeDecision::skip();
+                }
+                Ok(scope) => return ScopeDecision::from_cached(scope),
+                // Without a resolution the scope is decided by its filename
+                // below, as when there is no filter engine.
+                Err(err) => report_resolution_error(code_id, &err),
             }
         }
 
@@ -141,56 +247,74 @@ impl FilterCoordinator {
                 });
                 record_dropped_event("filename_lookup_failed");
                 self.mark_ignored(code_id);
-                return TraceDecision::SkipAndDisable;
+                return ScopeDecision::skip();
             }
         };
 
         if is_real_filename(filename) {
-            TraceDecision::Trace
+            ScopeDecision::trace(None)
         } else {
             record_dropped_event("synthetic_filename");
             self.mark_ignored(code_id);
-            TraceDecision::SkipAndDisable
-        }
-    }
-
-    fn resolve(
-        &mut self,
-        py: Python<'_>,
-        code: &CodeObjectWrapper,
-    ) -> Option<Arc<ScopeResolution>> {
-        let engine = self.engine.as_ref()?;
-        let code_id = code.id();
-        let hint = self.module_name_hints.get(&code_id).map(|s| s.as_str());
-        match engine.resolve(py, code, hint) {
-            Ok(resolution) => Some(resolution),
-            Err(err) => {
-                let message = err.to_string();
-                let error_code = err.code;
-                with_error_code(error_code, || {
-                    let _mute = ScopedMuteIoCapture::new();
-                    log::error!(
-                        "[RuntimeTracer] trace filter resolution failed for code id {}: {}",
-                        code_id,
-                        message
-                    );
-                });
-                record_dropped_event("filter_resolution_error");
-                None
-            }
+            ScopeDecision::skip()
         }
     }
 
     fn mark_ignored(&mut self, code_id: usize) {
+        #[cfg(test)]
+        self.hash_probes.count(&self.hash_probes.ignored_code_ids);
         self.ignored_code_ids.insert(code_id);
-        self.module_name_hints.remove(&code_id);
     }
 }
 
-/// Return true when the filename refers to a concrete source file.
-pub(crate) fn is_real_filename(filename: &str) -> bool {
-    let trimmed = filename.trim();
-    !(trimmed.starts_with('<') && trimmed.ends_with('>'))
+fn report_resolution_error(code_id: usize, err: &RecorderError) {
+    let message = err.to_string();
+    with_error_code(err.code, || {
+        let _mute = ScopedMuteIoCapture::new();
+        log::error!(
+            "[RuntimeTracer] trace filter resolution failed for code id {}: {}",
+            code_id,
+            message
+        );
+    });
+    record_dropped_event("filter_resolution_error");
+}
+
+/// Test-only tally of the hash-table operations `FilterCoordinator` makes
+/// with a code id as the key, one counter per table. Once a scope is
+/// classified, the per-event path must make none (spec § 6).
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct HashProbeCounters {
+    ignored_code_ids: AtomicU64,
+}
+
+#[cfg(test)]
+impl HashProbeCounters {
+    fn count(&self, table: &AtomicU64) {
+        table.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> HashProbes {
+        HashProbes {
+            ignored_code_ids: self.ignored_code_ids.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Test-only snapshot of [`HashProbeCounters`].
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HashProbes {
+    ignored_code_ids: u64,
+}
+
+#[cfg(test)]
+impl HashProbes {
+    /// Operations on every table, summed.
+    pub(crate) fn total(&self) -> u64 {
+        self.ignored_code_ids
+    }
 }
 
 #[derive(Debug, Default)]

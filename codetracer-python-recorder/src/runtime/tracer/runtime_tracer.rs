@@ -1,5 +1,5 @@
 use super::events::suppress_events;
-use super::filtering::{FilterCoordinator, TraceDecision};
+use super::filtering::{FilterCoordinator, ScopeDecision, TraceDecision};
 use super::io::IoCoordinator;
 use super::lifecycle::LifecycleController;
 use super::path_tables::PathTables;
@@ -17,7 +17,7 @@ use crate::runtime::output_paths::TraceOutputPaths;
 use crate::runtime::source_bundle::bundle_sources;
 use crate::runtime::uncaught_exception::UncaughtException;
 use crate::runtime::value_encoder::encode_value_streaming;
-use crate::trace_filter::engine::TraceFilterEngine;
+use crate::trace_filter::engine::{ScopeResolution, TraceFilterEngine};
 use codetracer_trace_types::{EventLogKind, Line};
 use codetracer_trace_writer_nim::create_trace_writer;
 use codetracer_trace_writer_nim::trace_writer::TraceWriter;
@@ -27,9 +27,15 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyInt, PyString};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::ThreadId;
+
+/// What the per-event gate tells a callback: `Break` with the outcome to
+/// return when the event is not recorded, `Continue` with the scope's filter
+/// resolution (if any) when it is.
+pub(super) type Gate = ControlFlow<CallbackOutcome, Option<Arc<ScopeResolution>>>;
 
 #[derive(Debug)]
 enum ExitPayload {
@@ -342,30 +348,40 @@ impl RuntimeTracer {
         self.session_exit.summary()
     }
 
+    /// Gate an event of `code` other than its `PY_START`.
+    ///
+    /// The filter's part costs one `co_extra` read for a classified scope,
+    /// and hands the callback the scope's resolution along with the
+    /// decision, so the callback does not look the scope up again.
     pub(super) fn evaluate_gate(
         &mut self,
         py: Python<'_>,
         code: &CodeObjectWrapper,
         allow_disable: bool,
-    ) -> Option<CallbackOutcome> {
+    ) -> Gate {
         let is_active = self
             .lifecycle
             .activation_mut()
             .should_process_event(py, code);
-        if matches!(
-            self.should_trace_code(py, code),
-            TraceDecision::SkipAndDisable
-        ) {
-            return Some(if allow_disable {
-                CallbackOutcome::DisableLocation
-            } else {
-                CallbackOutcome::Continue
-            });
-        }
-        if !is_active {
-            return Some(CallbackOutcome::Continue);
-        }
-        None
+        let scope = self.filter.decide(py, code);
+        gate(scope, is_active, allow_disable)
+    }
+
+    /// Gate a `PY_START` of `code`, as [`Self::evaluate_gate`] does.
+    /// `capture_hint` reads the frame globals' `__name__`; the filter calls
+    /// it at the scope's first `PY_START` only.
+    pub(super) fn evaluate_start_gate(
+        &mut self,
+        py: Python<'_>,
+        code: &CodeObjectWrapper,
+        capture_hint: impl FnOnce() -> Option<String>,
+    ) -> Gate {
+        let is_active = self
+            .lifecycle
+            .activation_mut()
+            .should_process_event(py, code);
+        let scope = self.filter.decide_at_start(py, code, capture_hint);
+        gate(scope, is_active, true)
     }
 
     pub(super) fn ensure_function_id(
@@ -393,12 +409,13 @@ impl RuntimeTracer {
         Ok(function_id)
     }
 
+    #[cfg(test)]
     pub(super) fn should_trace_code(
         &mut self,
         py: Python<'_>,
         code: &CodeObjectWrapper,
     ) -> TraceDecision {
-        self.filter.decide(py, code)
+        self.filter.decide(py, code).decision
     }
 
     fn function_name(&self, py: Python<'_>, code: &CodeObjectWrapper) -> PyResult<String> {
@@ -415,7 +432,7 @@ impl RuntimeTracer {
 
     fn derive_module_name(&self, py: Python<'_>, code: &CodeObjectWrapper) -> Option<String> {
         if self.module_name_from_globals {
-            if let Some(name) = self.filter.module_name_hint(code.id()) {
+            if let Some(name) = self.filter.module_name_hint(py, code) {
                 return Some(name);
             }
         }
@@ -454,6 +471,22 @@ impl RuntimeTracer {
     }
 }
 
+/// Turn the filter's decision for an event of a scope into the callback's
+/// next step (see [`Gate`]). A skipped scope's location is disabled when
+/// `allow_disable` is set; an event outside the activation window is
+/// dropped without disabling anything.
+fn gate(scope: ScopeDecision, is_active: bool, allow_disable: bool) -> Gate {
+    match scope.decision {
+        TraceDecision::SkipAndDisable => ControlFlow::Break(if allow_disable {
+            CallbackOutcome::DisableLocation
+        } else {
+            CallbackOutcome::Continue
+        }),
+        TraceDecision::Trace if !is_active => ControlFlow::Break(CallbackOutcome::Continue),
+        TraceDecision::Trace => ControlFlow::Continue(scope.resolution),
+    }
+}
+
 #[cfg(test)]
 impl RuntimeTracer {
     fn function_name_for_test(&self, py: Python<'_>, code: &CodeObjectWrapper) -> PyResult<String> {
@@ -469,7 +502,7 @@ mod tests {
     use crate::runtime::tracer::filtering::is_real_filename;
     use crate::trace_filter::config::TraceFilterConfig;
     use codetracer_trace_types::{FullValueRecord, StepRecord, TraceLowLevelEvent, ValueRecord};
-    use pyo3::types::{PyAny, PyCode, PyModule};
+    use pyo3::types::{PyAny, PyCode, PyDict, PyModule};
     use pyo3::wrap_pyfunction;
     use serde::Deserialize;
     use std::cell::Cell;
@@ -1451,6 +1484,362 @@ sensitive("s3cr3t")
                 ValueRecord::Error { ref msg, .. } => assert_eq!(msg, "<redacted>"),
                 ref other => panic!("expected redacted return value, got {other:?}"),
             }
+        });
+    }
+
+    /// Run `code` in `globals` with `tracer` receiving the harness's events.
+    fn run_traced_code(
+        py: Python<'_>,
+        tracer: &mut RuntimeTracer,
+        globals: &Bound<'_, PyDict>,
+        code: &str,
+    ) {
+        let _guard = ScopedTracer::new(tracer);
+        let code_c = CString::new(code).expect("code contains nul byte");
+        py.run(code_c.as_c_str(), Some(globals), None)
+            .expect("run traced code");
+    }
+
+    fn count_steps(events: &[TraceLowLevelEvent]) -> usize {
+        events
+            .iter()
+            .filter(|event| matches!(event, TraceLowLevelEvent::Step(_)))
+            .count()
+    }
+
+    /// Spec § 6: once a scope is classified, a LINE event takes the filter
+    /// decision, the scope's resolution and its module hint from the code
+    /// object's `co_extra` payload, reading it once, and consults no hash
+    /// table keyed by the code id.
+    #[test]
+    fn line_events_read_scope_from_co_extra_without_hashing_code_ids() {
+        const LINE_EVENTS: u64 = 1000;
+        Python::with_gil(|py| {
+            ensure_test_module(py);
+            let project = tempfile::tempdir().expect("project dir");
+            let filter_path = project.path().join("trace-all.toml");
+            write_filter(
+                &filter_path,
+                r#"
+                [meta]
+                name = "trace-all"
+                version = 1
+
+                [scope]
+                default_exec = "trace"
+                default_value_action = "allow"
+                "#,
+            );
+            let config = TraceFilterConfig::from_paths(&[filter_path]).expect("load filter");
+            let engine = Arc::new(TraceFilterEngine::new(config));
+
+            // `snapshot()` delivers a LINE event for `hot_loop`'s code on
+            // every iteration; `start_call()` delivers its PY_START.
+            let script_path = project.path().join("hot_loop.py");
+            let body = r#"
+def hot_loop(iterations, announce):
+    if announce:
+        start_call()
+    total = 0
+    for i in range(iterations):
+        snapshot()
+        total += i
+    return total
+
+hot_loop(1, True)
+"#;
+            fs::write(&script_path, format!("{PRELUDE}\n{body}")).expect("write script");
+
+            let mut tracer = RuntimeTracer::new(
+                script_path.to_string_lossy().as_ref(),
+                &[],
+                TraceEventsFileFormat::BinaryV0,
+                None,
+                Some(Arc::clone(&engine)),
+                false,
+            );
+            let globals = PyDict::new(py);
+
+            // The scope's first events: its PY_START classifies it, then
+            // one LINE event.
+            run_traced_code(
+                py,
+                &mut tracer,
+                &globals,
+                &format!(
+                    "import runpy\nscript = runpy.run_path(r\"{}\")",
+                    script_path.display()
+                ),
+            );
+            let steps_before = count_steps(tracer.writer.events());
+            let probes_before = tracer.filter.hash_probes();
+            let reads_before = engine.co_extra_reads();
+
+            run_traced_code(
+                py,
+                &mut tracer,
+                &globals,
+                &format!("script['hot_loop']({LINE_EVENTS}, False)"),
+            );
+            let probes_after = tracer.filter.hash_probes();
+            let co_extra_reads = engine.co_extra_reads() - reads_before;
+            let steps = count_steps(tracer.writer.events()) - steps_before;
+
+            assert_eq!(
+                steps, LINE_EVENTS as usize,
+                "every LINE event of the loop must be recorded"
+            );
+            assert_eq!(
+                (probes_after.total() - probes_before.total(), co_extra_reads),
+                (0, LINE_EVENTS),
+                "{LINE_EVENTS} LINE events must make no code-id hash lookups and one co_extra \
+                 read each; hash lookups per table went from {probes_before:?} to \
+                 {probes_after:?}, co_extra reads: {co_extra_reads}"
+            );
+        });
+    }
+
+    /// A filter engine for the filter `body` (its `[scope]` table and
+    /// rules), written to a file in `dir`.
+    fn filter_engine(dir: &Path, body: &str) -> Arc<TraceFilterEngine> {
+        let filter_path = dir.join("filter.toml");
+        write_filter(
+            &filter_path,
+            &format!("[meta]\nname = \"test\"\nversion = 1\n\n{}", body.trim()),
+        );
+        let config = TraceFilterConfig::from_paths(&[filter_path]).expect("load filter");
+        Arc::new(TraceFilterEngine::new(config))
+    }
+
+    /// The code object of function `name` in the `script` namespace that
+    /// `run_traced_code` left in `globals`.
+    fn script_function_code(
+        py: Python<'_>,
+        globals: &Bound<'_, PyDict>,
+        name: &str,
+    ) -> CodeObjectWrapper {
+        let script = globals
+            .get_item("script")
+            .expect("read globals")
+            .expect("script namespace");
+        let code = script
+            .get_item(name)
+            .and_then(|function| function.getattr("__code__"))
+            .expect("function code")
+            .downcast_into::<PyCode>()
+            .expect("code object");
+        CodeObjectWrapper::new(py, &code)
+    }
+
+    fn count_calls(events: &[TraceLowLevelEvent]) -> usize {
+        events
+            .iter()
+            .filter(|event| matches!(event, TraceLowLevelEvent::Call(_)))
+            .count()
+    }
+
+    /// The frame globals' `__name__` is read at a scope's first PY_START
+    /// only and kept in its `co_extra` payload: later PY_STARTs keep it,
+    /// read the payload once and look up no code id in a hash table. A
+    /// scope first seen by another event gets its hint at its first
+    /// PY_START.
+    #[test]
+    fn py_start_captures_the_module_hint_once_and_keeps_it_in_co_extra() {
+        const CALLS: u64 = 100;
+        Python::with_gil(|py| {
+            ensure_test_module(py);
+            let project = tempfile::tempdir().expect("project dir");
+            let engine = filter_engine(
+                project.path(),
+                r#"
+                [scope]
+                default_exec = "trace"
+                default_value_action = "allow"
+                "#,
+            );
+            let script_path = project.path().join("starts.py");
+            let body = r#"
+def started():
+    start_call()
+    return 1
+
+def joined_late(announce):
+    if announce:
+        start_call()
+    snapshot()
+    return 2
+"#;
+            fs::write(&script_path, format!("{PRELUDE}\n{body}")).expect("write script");
+            let mut tracer = RuntimeTracer::new(
+                script_path.to_string_lossy().as_ref(),
+                &[],
+                TraceEventsFileFormat::BinaryV0,
+                None,
+                Some(Arc::clone(&engine)),
+                false,
+            );
+            let globals = PyDict::new(py);
+            run_traced_code(
+                py,
+                &mut tracer,
+                &globals,
+                &format!(
+                    "import runpy\nscript = runpy.run_path(r\"{}\")",
+                    script_path.display()
+                ),
+            );
+
+            // `started`'s first event is its PY_START; `joined_late`'s is
+            // a LINE event, as when tracing starts inside a running call.
+            run_traced_code(
+                py,
+                &mut tracer,
+                &globals,
+                "script['started']()\nscript['joined_late'](False)",
+            );
+            let started = script_function_code(py, &globals, "started");
+            let joined_late = script_function_code(py, &globals, "joined_late");
+            assert_eq!(
+                tracer.filter.module_name_hint(py, &started).as_deref(),
+                Some("<run_path>")
+            );
+            assert_eq!(tracer.filter.module_name_hint(py, &joined_late), None);
+
+            // Rename the functions' module: only a PY_START that reads the
+            // frame globals again can see the new name.
+            run_traced_code(
+                py,
+                &mut tracer,
+                &globals,
+                "script['started'].__globals__['__name__'] = 'renamed'",
+            );
+            let calls_before = count_calls(tracer.writer.events());
+            let probes_before = tracer.filter.hash_probes();
+            let reads_before = engine.co_extra_reads();
+            run_traced_code(
+                py,
+                &mut tracer,
+                &globals,
+                &format!("for _ in range({CALLS}):\n    script['started']()"),
+            );
+            let probes_after = tracer.filter.hash_probes();
+            let co_extra_reads = engine.co_extra_reads() - reads_before;
+            assert_eq!(
+                count_calls(tracer.writer.events()) - calls_before,
+                CALLS as usize,
+                "every PY_START must be recorded"
+            );
+            assert_eq!(
+                (probes_after.total() - probes_before.total(), co_extra_reads),
+                (0, CALLS),
+                "{CALLS} PY_START events must make no code-id hash lookups and one co_extra \
+                 read each; hash lookups per table went from {probes_before:?} to \
+                 {probes_after:?}, co_extra reads: {co_extra_reads}"
+            );
+            assert_eq!(
+                tracer.filter.module_name_hint(py, &started).as_deref(),
+                Some("<run_path>"),
+                "the hint captured at the first PY_START is kept"
+            );
+
+            run_traced_code(py, &mut tracer, &globals, "script['joined_late'](True)");
+            assert_eq!(
+                tracer.filter.module_name_hint(py, &joined_late).as_deref(),
+                Some("renamed"),
+                "a scope first seen mid-call gets its hint at its first PY_START"
+            );
+        });
+    }
+
+    /// A skipped scope's skip bit lives in its `co_extra` payload as well,
+    /// whether the filter skips the scope or CPython compiled it from no
+    /// file: after the event that classifies the scope, its events are
+    /// decided with one read and no code-id hash lookup, and the filter
+    /// skip is counted once.
+    #[test]
+    fn skipped_scopes_are_decided_from_co_extra_and_counted_once() {
+        const EVENTS: u64 = 100;
+        Python::with_gil(|py| {
+            let project = tempfile::tempdir().expect("project dir");
+            let engine = filter_engine(
+                project.path(),
+                r#"
+                [scope]
+                default_exec = "trace"
+                default_value_action = "allow"
+
+                [[scope.rules]]
+                selector = 'file:regex:.*skipped\.py$'
+                exec = "skip"
+                "#,
+            );
+            let skipped_path = project.path().join("skipped.py");
+            fs::write(&skipped_path, "x = 1\n").expect("write skipped module");
+            let mut tracer = RuntimeTracer::new(
+                "runner.py",
+                &[],
+                TraceEventsFileFormat::BinaryV0,
+                None,
+                Some(Arc::clone(&engine)),
+                false,
+            );
+            let compile = py
+                .import("builtins")
+                .and_then(|builtins| builtins.getattr("compile"))
+                .expect("compile builtin");
+
+            // Both code objects stay alive until the end of the test. The
+            // fallback skip set is keyed by code-object address, so a code
+            // object compiled after another one was freed could reuse its
+            // address and be skipped by that set before the engine ever
+            // classifies it.
+            let scopes: Vec<(String, CodeObjectWrapper)> = [
+                skipped_path.to_string_lossy().into_owned(),
+                "<string>".into(),
+            ]
+            .into_iter()
+            .map(|filename| {
+                let code_obj = compile
+                    .call1(("x = 1\n", filename.as_str(), "exec"))
+                    .expect("compile code")
+                    .downcast_into::<PyCode>()
+                    .expect("code object");
+                let wrapper = CodeObjectWrapper::new(py, &code_obj);
+                (filename, wrapper)
+            })
+            .collect();
+
+            for (filename, wrapper) in &scopes {
+                assert_eq!(
+                    tracer.should_trace_code(py, wrapper),
+                    TraceDecision::SkipAndDisable,
+                    "{filename}: first event"
+                );
+
+                let probes_before = tracer.filter.hash_probes();
+                let reads_before = engine.co_extra_reads();
+                for _ in 0..EVENTS {
+                    assert_eq!(
+                        tracer.should_trace_code(py, wrapper),
+                        TraceDecision::SkipAndDisable,
+                        "{filename}"
+                    );
+                }
+                let probes_after = tracer.filter.hash_probes();
+                assert_eq!(
+                    (
+                        probes_after.total() - probes_before.total(),
+                        engine.co_extra_reads() - reads_before
+                    ),
+                    (0, EVENTS),
+                    "{filename}: events of a classified skipped scope must make no code-id \
+                     hash lookups and one co_extra read each ({probes_before:?} -> \
+                     {probes_after:?})"
+                );
+            }
+            // The filter skip is counted once; a synthetic file is not a
+            // filter skip.
+            assert_eq!(tracer.filter.summary_json()["scopes_skipped"], 1);
         });
     }
 

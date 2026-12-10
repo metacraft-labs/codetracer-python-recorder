@@ -20,10 +20,15 @@
 //!
 //! ```text
 //! _PyCode_GetExtra(code, INDEX, &slot);
-//! if (slot.exec == Skip) return DISABLE;
+//! if (slot.skip) return DISABLE;
 //! ```
 //!
 //! One indirection. No hashes. No DashMap.
+//!
+//! The slot holds everything a per-event callback needs to know about the
+//! scope: the classifier's resolution, the recorder's skip bit and the
+//! scope's module hint (see [`CachedScope`]). Callers therefore keep no side
+//! table keyed by code id, and read the slot once per event.
 //!
 //! ## Previous design (replaced by this module)
 //!
@@ -32,7 +37,7 @@
 //! one DashMap lookup + one Arc clone. The audit doc flagged this as a
 //! spec violation; this module is the replacement.
 
-use crate::code_object::CodeObjectWrapper;
+use crate::code_object::{is_real_filename, CodeObjectWrapper};
 use crate::module_identity::{is_valid_module_name, module_name_from_packages};
 use crate::trace_filter::convert_filter_error;
 use codetracer_trace_filter::engine::{Classifier, ScopeQuery};
@@ -47,7 +52,7 @@ pub use codetracer_trace_filter::engine::{
 };
 pub use codetracer_trace_filter::model::ValueAction;
 
-use once_cell::sync::Lazy;
+use once_cell::sync::{Lazy, OnceCell};
 use pyo3::prelude::*;
 use pyo3::PyErr;
 
@@ -96,9 +101,78 @@ use std::sync::Arc;
 static CODE_EXTRA_INDEX: AtomicIsize = AtomicIsize::new(-1);
 static NEXT_ENGINE_GENERATION: AtomicU64 = AtomicU64::new(1);
 
+/// The payload an engine leaves in a code object's `co_extra` slot.
+///
+/// It holds everything a per-event callback needs to know about the scope,
+/// so the callback reads the slot once and consults no table keyed by code
+/// id (spec § 6).
 struct CachedScopeResolution {
+    /// The engine that wrote the payload; another engine's payload is stale.
     generation: u64,
+    /// The classifier's resolution for the scope.
     resolution: Arc<ScopeResolution>,
+    /// The skip bit: the recorder never traces the scope, because the
+    /// filter skips it or because CPython compiled it from no source file.
+    skip: bool,
+    /// `__name__` from the scope's frame globals, captured at its first
+    /// `PY_START` and kept from then on. Unset until that `PY_START`; it
+    /// holds `None` when the globals had no usable `__name__`.
+    module_hint: OnceCell<Option<String>>,
+}
+
+impl CachedScopeResolution {
+    fn scope(&self) -> CachedScope {
+        CachedScope {
+            resolution: Arc::clone(&self.resolution),
+            skip: self.skip,
+            module_hint_captured: self.module_hint.get().is_some(),
+        }
+    }
+}
+
+/// What a code object's `co_extra` payload says about its scope, copied out
+/// for a per-event callback.
+#[derive(Clone, Debug)]
+pub(crate) struct CachedScope {
+    resolution: Arc<ScopeResolution>,
+    skip: bool,
+    module_hint_captured: bool,
+}
+
+impl CachedScope {
+    /// The classifier's resolution for the scope.
+    pub(crate) fn resolution(&self) -> &Arc<ScopeResolution> {
+        &self.resolution
+    }
+
+    pub(crate) fn into_resolution(self) -> Arc<ScopeResolution> {
+        self.resolution
+    }
+
+    /// The skip bit: true when the recorder never traces the scope, because
+    /// the filter skips it or because CPython compiled it from no source
+    /// file (`<string>`, `<stdin>`, `<frozen …>`).
+    pub(crate) fn skip(&self) -> bool {
+        self.skip
+    }
+
+    /// Whether the scope's module hint has been captured, which happens at
+    /// its first `PY_START`.
+    pub(crate) fn module_hint_captured(&self) -> bool {
+        self.module_hint_captured
+    }
+}
+
+/// A scope's module hint (`__name__` from its frame globals) as known when
+/// the scope is classified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ModuleHint {
+    /// Not looked up: the scope's first event was not its `PY_START`, for
+    /// example because tracing started while the scope was running.
+    Unknown,
+    /// Looked up at the scope's `PY_START`; `None` when the frame globals
+    /// carry no usable `__name__`.
+    Captured(Option<String>),
 }
 
 /// Initialise the `co_extra` index on first call. Subsequent calls return
@@ -175,6 +249,9 @@ pub struct TraceFilterEngine {
     /// Slot index returned by `_PyEval_RequestCodeExtraIndex`. A negative
     /// value disables caching (logged as a warning at construction time).
     code_extra_index: isize,
+    /// Test-only count of the `co_extra` slot reads this engine made.
+    #[cfg(test)]
+    co_extra_reads: AtomicU64,
 }
 
 impl TraceFilterEngine {
@@ -185,7 +262,15 @@ impl TraceFilterEngine {
             classifier: Arc::new(classifier),
             cache_generation: NEXT_ENGINE_GENERATION.fetch_add(1, Ordering::Relaxed),
             code_extra_index: ensure_code_extra_index(py),
+            #[cfg(test)]
+            co_extra_reads: AtomicU64::new(0),
         })
+    }
+
+    /// Test-only: how many times this engine has read a `co_extra` slot.
+    #[cfg(test)]
+    pub(crate) fn co_extra_reads(&self) -> u64 {
+        self.co_extra_reads.load(Ordering::Relaxed)
     }
 
     /// Resolve the scope decision for `code`, reusing the cached result
@@ -193,63 +278,171 @@ impl TraceFilterEngine {
     ///
     /// On a hit this is one CPython call (`_PyCode_GetExtra`) plus one
     /// `Arc::clone`. On a miss the classifier runs once, the result is
-    /// stored, and future calls hit the cache.
+    /// stored, and future calls hit the cache. A `module_hint` only steers
+    /// that first classification.
     pub fn resolve(
         &self,
         py: Python<'_>,
         code: &CodeObjectWrapper,
         module_hint: Option<&str>,
     ) -> RecorderResult<Arc<ScopeResolution>> {
-        if self.code_extra_index >= 0 {
-            // SAFETY: GIL is held (we have a `Python` token). The slot
-            // index was returned by `_PyEval_RequestCodeExtraIndex` and is
-            // valid for the lifetime of the interpreter.
-            unsafe {
-                let mut slot: *mut c_void = std::ptr::null_mut();
-                let code_ptr = code.as_bound(py).as_ptr();
-                let rc = PyUnstable_Code_GetExtra(code_ptr, self.code_extra_index, &mut slot);
-                if rc == 0 && !slot.is_null() {
-                    let cached = &*(slot as *const CachedScopeResolution);
-                    if cached.generation == self.cache_generation {
-                        return Ok(Arc::clone(&cached.resolution));
-                    }
-                }
-                // If rc != 0 CPython has already cleared the error
-                // indicator; treat it like an empty slot.
-            }
+        if let Some(scope) = self.cached_scope(py, code) {
+            return Ok(scope.into_resolution());
         }
+        let module_hint = match module_hint {
+            Some(hint) => ModuleHint::Captured(Some(hint.to_owned())),
+            None => ModuleHint::Unknown,
+        };
+        Ok(self
+            .classify_scope(py, code, module_hint)?
+            .into_resolution())
+    }
 
-        // Cache miss (or caching disabled): classify and (try to) store.
-        let resolution = Arc::new(self.classify(py, code, module_hint)?);
+    /// The per-event lookup: what this engine cached about `code`'s scope in
+    /// its `co_extra` slot, or `None` when this engine has not classified
+    /// `code` yet (or cannot cache).
+    ///
+    /// One CPython call (`_PyCode_GetExtra`) plus one `Arc::clone`; no
+    /// hashing, no allocation.
+    pub(crate) fn cached_scope(
+        &self,
+        py: Python<'_>,
+        code: &CodeObjectWrapper,
+    ) -> Option<CachedScope> {
+        self.with_payload(py, code, CachedScopeResolution::scope)
+    }
 
-        if self.code_extra_index >= 0 {
-            // SAFETY: leak one box into the CPython slot; the matching
-            // `Box::from_raw` happens in `scope_resolution_freefunc` when
-            // CPython destroys or replaces the code object's slot.
-            unsafe {
-                let cached = Box::new(CachedScopeResolution {
-                    generation: self.cache_generation,
-                    resolution: Arc::clone(&resolution),
-                });
-                let raw = Box::into_raw(cached) as *mut c_void;
-                let code_ptr = code.as_bound(py).as_ptr();
-                let rc = PyUnstable_Code_SetExtra(code_ptr, self.code_extra_index, raw);
-                if rc != 0 {
-                    // CPython refused our slot write (rare — typically OOM
-                    // or a permission issue). Reclaim the leaked box
-                    // and fall through; the per-event cost regresses to a
-                    // miss-every-call rather than leaking memory.
-                    let _ = Box::from_raw(raw as *mut CachedScopeResolution);
-                    log::warn!(
-                        target: "codetracer_python_recorder::trace_filter",
-                        "_PyCode_SetExtra returned {} — trace-filter cache write failed",
-                        rc
-                    );
-                }
-            }
+    /// Classify `code` and cache the outcome, with `module_hint`, in its
+    /// `co_extra` slot, replacing whatever the slot held.
+    ///
+    /// This always runs the classifier: look in the cache first
+    /// ([`Self::cached_scope`]).
+    pub(crate) fn classify_scope(
+        &self,
+        py: Python<'_>,
+        code: &CodeObjectWrapper,
+        module_hint: ModuleHint,
+    ) -> RecorderResult<CachedScope> {
+        let query_hint = match &module_hint {
+            ModuleHint::Captured(hint) => hint.as_deref(),
+            ModuleHint::Unknown => None,
+        };
+        let resolution = Arc::new(self.classify(py, code, query_hint)?);
+        // `classify` has read the filename, so this is the wrapper's cache.
+        let filename = code
+            .filename(py)
+            .map_err(|err| py_attr_error("co_filename", err))?;
+        let payload = CachedScopeResolution {
+            generation: self.cache_generation,
+            skip: resolution.exec() == ExecDecision::Skip || !is_real_filename(filename),
+            resolution,
+            module_hint: match module_hint {
+                ModuleHint::Captured(hint) => OnceCell::with_value(hint),
+                ModuleHint::Unknown => OnceCell::new(),
+            },
+        };
+        let scope = payload.scope();
+        self.store_payload(py, code, payload);
+        Ok(scope)
+    }
+
+    /// Keep `hint`, captured at a `PY_START` of `code`, as the module hint
+    /// of its cached scope, unless the scope already has one: only the
+    /// first `PY_START`'s hint is kept. Does nothing when `code` has no
+    /// payload of this engine.
+    pub(crate) fn record_module_hint(
+        &self,
+        py: Python<'_>,
+        code: &CodeObjectWrapper,
+        hint: Option<String>,
+    ) {
+        self.with_payload(py, code, |payload| {
+            // `set` refuses to replace a hint captured earlier; that is
+            // the point, so the refusal is not an error.
+            let _ = payload.module_hint.set(hint);
+        });
+    }
+
+    /// The module hint captured at the first `PY_START` of `code`'s scope:
+    /// `__name__` from its frame globals.
+    pub(crate) fn module_hint(&self, py: Python<'_>, code: &CodeObjectWrapper) -> Option<String> {
+        self.with_payload(py, code, |payload| payload.module_hint.get().cloned())
+            .flatten()
+            .flatten()
+    }
+
+    /// Run `read` on the payload this engine left in `code`'s `co_extra`
+    /// slot. `None` when caching is disabled, the slot is empty, or the
+    /// payload is another engine's (stale).
+    ///
+    /// `read` must not call into Python: Python code can release the GIL,
+    /// and another engine could then replace the payload `read` borrows,
+    /// which frees it.
+    fn with_payload<R>(
+        &self,
+        py: Python<'_>,
+        code: &CodeObjectWrapper,
+        read: impl FnOnce(&CachedScopeResolution) -> R,
+    ) -> Option<R> {
+        if self.code_extra_index < 0 {
+            return None;
         }
+        #[cfg(test)]
+        self.co_extra_reads.fetch_add(1, Ordering::Relaxed);
+        let mut slot: *mut c_void = std::ptr::null_mut();
+        // SAFETY: the GIL is held (we have a `Python` token), and the index
+        // came from `PyUnstable_Eval_RequestCodeExtraIndex`, so it is valid
+        // for the lifetime of the interpreter.
+        let rc = unsafe {
+            PyUnstable_Code_GetExtra(code.as_bound(py).as_ptr(), self.code_extra_index, &mut slot)
+        };
+        if rc != 0 {
+            // CPython fails only for an object that is not a code object;
+            // drop the exception it raised and treat the slot as empty.
+            drop(PyErr::take(py));
+            return None;
+        }
+        if slot.is_null() {
+            return None;
+        }
+        // SAFETY: a non-null value at our index is a `CachedScopeResolution`
+        // that `store_payload` leaked into the slot. CPython frees it only
+        // when it destroys `code`, which the wrapper keeps alive, or when
+        // the slot is overwritten, which needs the GIL, held until `read`
+        // returns because `read` does not call into Python.
+        let payload = unsafe { &*(slot as *const CachedScopeResolution) };
+        (payload.generation == self.cache_generation).then(|| read(payload))
+    }
 
-        Ok(resolution)
+    /// Leak `payload` into `code`'s `co_extra` slot. CPython frees the value
+    /// it replaces, and later this one, through `scope_resolution_freefunc`.
+    fn store_payload(
+        &self,
+        py: Python<'_>,
+        code: &CodeObjectWrapper,
+        payload: CachedScopeResolution,
+    ) {
+        if self.code_extra_index < 0 {
+            return;
+        }
+        let raw = Box::into_raw(Box::new(payload)) as *mut c_void;
+        // SAFETY: as in `with_payload`; on success the slot owns `raw`.
+        let rc = unsafe {
+            PyUnstable_Code_SetExtra(code.as_bound(py).as_ptr(), self.code_extra_index, raw)
+        };
+        if rc != 0 {
+            // CPython refused the write (out of memory). Reclaim the box;
+            // the scope then misses the cache on every event, which is slow
+            // but correct, and leaks nothing.
+            // SAFETY: CPython did not take ownership of `raw`.
+            drop(unsafe { Box::from_raw(raw as *mut CachedScopeResolution) });
+            drop(PyErr::take(py));
+            log::warn!(
+                target: "codetracer_python_recorder::trace_filter",
+                "_PyCode_SetExtra returned {} — trace-filter cache write failed",
+                rc
+            );
+        }
     }
 
     fn classify(
@@ -490,6 +683,139 @@ mod tests {
             let rc = unsafe { PyUnstable_Code_GetExtra(code_obj.as_ptr(), index, &mut slot) };
             assert_eq!(rc, 0, "_PyCode_GetExtra failed");
             assert!(!slot.is_null(), "co_extra slot must be populated");
+            Ok(())
+        })
+    }
+
+    const TRACE_ALL: &str = r#"
+            [scope]
+            default_exec = "trace"
+            default_value_action = "allow"
+            "#;
+
+    #[test]
+    fn the_skip_bit_covers_filter_skips_and_synthetic_files() -> RecorderResult<()> {
+        let (config, skipped_path) = filter_with_pkg_rule(
+            r#"
+            [scope]
+            default_exec = "trace"
+            default_value_action = "allow"
+
+            [[scope.rules]]
+            selector = "pkg:app.foo"
+            exec = "skip"
+            "#,
+        )?;
+        let traced_path = Path::new(&skipped_path).with_file_name("bar.py");
+        fs::write(&traced_path, "").expect("create traced module");
+        let traced_path = traced_path.to_string_lossy().to_string();
+
+        Python::with_gil(|py| -> RecorderResult<()> {
+            let engine = TraceFilterEngine::new(config);
+            // (module, file, skip bit, the filter's own decision)
+            let cases = [
+                ("app.foo", skipped_path.as_str(), true, ExecDecision::Skip),
+                ("app.bar", traced_path.as_str(), false, ExecDecision::Trace),
+                ("app.synthetic", "<string>", true, ExecDecision::Trace),
+            ];
+            for (module_name, file_path, skip, exec) in cases {
+                let module = load_module(py, module_name, file_path, "def f():\n    return 1\n")?;
+                let wrapper = CodeObjectWrapper::new(py, &get_code(&module, "f")?);
+
+                let scope = engine.classify_scope(py, &wrapper, ModuleHint::Unknown)?;
+                assert_eq!(
+                    (scope.skip(), scope.resolution().exec()),
+                    (skip, exec),
+                    "{file_path}"
+                );
+                let cached = engine
+                    .cached_scope(py, &wrapper)
+                    .expect("the scope is cached in co_extra");
+                assert_eq!(cached.skip(), skip, "{file_path}: cached skip bit");
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_scope_keeps_the_module_hint_captured_first() -> RecorderResult<()> {
+        let (config, file_path) = filter_with_pkg_rule(TRACE_ALL)?;
+
+        Python::with_gil(|py| -> RecorderResult<()> {
+            let engine = TraceFilterEngine::new(config);
+            let module = load_module(
+                py,
+                "app.foo",
+                &file_path,
+                "def at_start():\n    return 1\n\
+                 def mid_call():\n    return 2\n\
+                 def nameless():\n    return 3\n",
+            )?;
+            let code = |name: &str| -> RecorderResult<CodeObjectWrapper> {
+                Ok(CodeObjectWrapper::new(py, &get_code(&module, name)?))
+            };
+
+            // Classified at its PY_START: the hint captured then is kept.
+            let at_start = code("at_start")?;
+            let scope = engine.classify_scope(
+                py,
+                &at_start,
+                ModuleHint::Captured(Some("first".to_string())),
+            )?;
+            assert!(scope.module_hint_captured());
+            engine.record_module_hint(py, &at_start, Some("second".to_string()));
+            assert_eq!(engine.module_hint(py, &at_start).as_deref(), Some("first"));
+
+            // Classified by another event: the first PY_START after it
+            // supplies the hint, later ones do not.
+            let mid_call = code("mid_call")?;
+            let scope = engine.classify_scope(py, &mid_call, ModuleHint::Unknown)?;
+            assert!(!scope.module_hint_captured());
+            assert_eq!(engine.module_hint(py, &mid_call), None);
+            engine.record_module_hint(py, &mid_call, Some("late".to_string()));
+            engine.record_module_hint(py, &mid_call, Some("later".to_string()));
+            assert_eq!(engine.module_hint(py, &mid_call).as_deref(), Some("late"));
+            let cached = engine.cached_scope(py, &mid_call).expect("cached scope");
+            assert!(cached.module_hint_captured());
+
+            // Globals without a usable `__name__` are a captured answer too.
+            let nameless = code("nameless")?;
+            engine.classify_scope(py, &nameless, ModuleHint::Captured(None))?;
+            engine.record_module_hint(py, &nameless, Some("ignored".to_string()));
+            assert_eq!(engine.module_hint(py, &nameless), None);
+            let cached = engine.cached_scope(py, &nameless).expect("cached scope");
+            assert!(cached.module_hint_captured());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_payload_left_by_another_engine_is_stale() -> RecorderResult<()> {
+        let (config, file_path) = filter_with_pkg_rule(TRACE_ALL)?;
+
+        Python::with_gil(|py| -> RecorderResult<()> {
+            let module = load_module(py, "app.foo", &file_path, "def foo():\n    return 1\n")?;
+            let wrapper = CodeObjectWrapper::new(py, &get_code(&module, "foo")?);
+            let first = TraceFilterEngine::new(config.clone());
+            let second = TraceFilterEngine::new(config);
+
+            first.classify_scope(
+                py,
+                &wrapper,
+                ModuleHint::Captured(Some("first".to_string())),
+            )?;
+            assert!(second.cached_scope(py, &wrapper).is_none());
+            assert_eq!(second.module_hint(py, &wrapper), None);
+            // Without a payload of its own the second engine has nothing to
+            // update, and leaves the first engine's payload alone.
+            second.record_module_hint(py, &wrapper, Some("second".to_string()));
+            assert_eq!(first.module_hint(py, &wrapper).as_deref(), Some("first"));
+
+            // Resolving classifies the scope again and replaces the payload,
+            // which CPython frees through the slot's free function.
+            second.resolve(py, &wrapper, None)?;
+            assert!(second.cached_scope(py, &wrapper).is_some());
+            assert!(first.cached_scope(py, &wrapper).is_none());
             Ok(())
         })
     }

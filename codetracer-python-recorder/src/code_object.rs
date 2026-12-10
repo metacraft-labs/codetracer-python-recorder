@@ -133,6 +133,16 @@ impl CodeObjectWrapper {
     }
 }
 
+/// Return true when `filename` (a code object's `co_filename`) names a
+/// concrete source file.
+///
+/// CPython gives code compiled from no file a bracketed pseudo-name, such as
+/// `<string>`, `<stdin>` or `<frozen importlib._bootstrap>`.
+pub(crate) fn is_real_filename(filename: &str) -> bool {
+    let trimmed = filename.trim();
+    !(trimmed.starts_with('<') && trimmed.ends_with('>'))
+}
+
 /// Global registry caching `CodeObjectWrapper` instances by code object id.
 #[derive(Default)]
 pub struct CodeObjectRegistry {

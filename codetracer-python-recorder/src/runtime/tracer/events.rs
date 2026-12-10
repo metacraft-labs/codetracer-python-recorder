@@ -33,6 +33,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyAny;
 use recorder_errors::{bug, enverr, target, ErrorCode};
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::thread;
 
@@ -307,6 +308,21 @@ pub(crate) fn maybe_register_autoformat_view(
     }
 }
 
+/// `__name__` from the globals of the frame running `code`, trimmed: the
+/// module hint the filter keeps for the scope. `None` when the frame cannot
+/// be found or the name is missing or blank.
+fn frame_module_name(py: Python<'_>, code: &CodeObjectWrapper) -> Option<String> {
+    let snapshot = capture_frame(py, code).ok()?;
+    let mapping = snapshot.globals().unwrap_or_else(|| snapshot.locals());
+    mapping
+        .get_item("__name__")
+        .ok()
+        .flatten()
+        .and_then(|value| value.extract::<String>().ok())
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
 impl Tracer for RuntimeTracer {
     fn interest(&self, events: &MonitoringEvents) -> EventSet {
         // Balanced call stack requires tracking yields, resumes, throws, and unwinds
@@ -327,24 +343,13 @@ impl Tracer for RuntimeTracer {
         code: &CodeObjectWrapper,
         _offset: i32,
     ) -> CallbackResult {
-        let globals_name = match capture_frame(py, code) {
-            Ok(snapshot) => {
-                let mapping = snapshot.globals().unwrap_or_else(|| snapshot.locals());
-                mapping
-                    .get_item("__name__")
-                    .ok()
-                    .flatten()
-                    .and_then(|value| value.extract::<String>().ok())
-                    .map(|name| name.trim().to_string())
-                    .filter(|name| !name.is_empty())
-            }
-            Err(_) => None,
-        };
-        self.filter.set_module_name_hint(code.id(), globals_name);
-
-        if let Some(outcome) = self.evaluate_gate(py, code, true) {
-            return Ok(outcome);
-        }
+        // The frame globals' `__name__` is read at the scope's first
+        // PY_START only; the filter keeps it with the scope in `co_extra`.
+        let scope_resolution =
+            match self.evaluate_start_gate(py, code, || frame_module_name(py, code)) {
+                ControlFlow::Break(outcome) => return Ok(outcome),
+                ControlFlow::Continue(resolution) => resolution,
+            };
 
         if should_inject_failure(FailureStage::PyStart) {
             return Err(injected_failure_err(FailureStage::PyStart));
@@ -362,7 +367,6 @@ impl Tracer for RuntimeTracer {
 
         log_event(py, code, "on_py_start", None);
 
-        let scope_resolution = self.filter.cached_resolution(py, code);
         let value_policy = scope_resolution.as_ref().map(|res| res.value_policy());
         let wants_telemetry = value_policy.is_some();
 
@@ -399,7 +403,7 @@ impl Tracer for RuntimeTracer {
         code: &CodeObjectWrapper,
         _offset: i32,
     ) -> CallbackResult {
-        if let Some(outcome) = self.evaluate_gate(py, code, false) {
+        if let ControlFlow::Break(outcome) = self.evaluate_gate(py, code, false) {
             return Ok(outcome);
         }
 
@@ -409,9 +413,10 @@ impl Tracer for RuntimeTracer {
     }
 
     fn on_line(&mut self, py: Python<'_>, code: &CodeObjectWrapper, lineno: u32) -> CallbackResult {
-        if let Some(outcome) = self.evaluate_gate(py, code, false) {
-            return Ok(outcome);
-        }
+        let scope_resolution = match self.evaluate_gate(py, code, false) {
+            ControlFlow::Break(outcome) => return Ok(outcome),
+            ControlFlow::Continue(resolution) => resolution,
+        };
 
         if should_inject_failure(FailureStage::Line) {
             return Err(injected_failure_err(FailureStage::Line));
@@ -428,7 +433,6 @@ impl Tracer for RuntimeTracer {
 
         self.flush_io_before_step(thread::current().id());
 
-        let scope_resolution = self.filter.cached_resolution(py, code);
         let value_policy = scope_resolution.as_ref().map(|res| res.value_policy());
         let wants_telemetry = value_policy.is_some();
 
@@ -616,13 +620,13 @@ impl Tracer for RuntimeTracer {
         _offset: i32,
         exception: &Bound<'_, PyAny>,
     ) -> CallbackResult {
-        if let Some(outcome) = self.evaluate_gate(py, code, false) {
-            return Ok(outcome);
-        }
+        let scope_resolution = match self.evaluate_gate(py, code, false) {
+            ControlFlow::Break(outcome) => return Ok(outcome),
+            ControlFlow::Continue(resolution) => resolution,
+        };
 
         log_event(py, code, "on_py_throw", None);
 
-        let scope_resolution = self.filter.cached_resolution(py, code);
         let value_policy = scope_resolution.as_ref().map(|res| res.value_policy());
         let wants_telemetry = value_policy.is_some();
 
@@ -1120,15 +1124,15 @@ impl RuntimeTracer {
         exit_kind: Option<ActivationExitKind>,
         allow_disable: bool,
     ) -> CallbackResult {
-        if let Some(outcome) = self.evaluate_gate(py, code, allow_disable) {
-            return Ok(outcome);
-        }
+        let scope_resolution = match self.evaluate_gate(py, code, allow_disable) {
+            ControlFlow::Break(outcome) => return Ok(outcome),
+            ControlFlow::Continue(resolution) => resolution,
+        };
 
         log_event(py, code, label, None);
 
         self.flush_pending_io();
 
-        let scope_resolution = self.filter.cached_resolution(py, code);
         let value_policy = scope_resolution.as_ref().map(|res| res.value_policy());
         let wants_telemetry = value_policy.is_some();
         let object_name = scope_resolution.as_ref().and_then(|res| res.object_name());
