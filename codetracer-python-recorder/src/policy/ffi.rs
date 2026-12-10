@@ -243,6 +243,137 @@ mod tests {
         reset_policy_for_tests();
     }
 
+    /// Read `key` from a snapshot dict as `T`, failing loudly if absent.
+    fn item<'py, T: FromPyObject<'py>>(dict: &Bound<'py, PyDict>, key: &str) -> T {
+        let value = dict.get_item(key).expect("get_item");
+        assert!(value.is_some(), "snapshot is missing {key}");
+        let extracted = value.expect("checked above").extract::<T>();
+        assert!(extracted.is_ok(), "snapshot {key} has the wrong type");
+        extracted.expect("checked above")
+    }
+
+    #[test]
+    fn py_policy_snapshot_reports_every_configured_value() {
+        let _guard = EnvGuard::new();
+        reset_policy_for_tests();
+        // Distinct values per field so a key wired to the wrong field shows.
+        configure_policy_py(
+            Some("disable"),
+            Some(true),
+            Some(false),
+            Some("info"),
+            Some("/tmp/recorder.log"),
+            Some(true),
+            Some(true),
+            Some(false),
+            Some(false),
+            Some(true),
+        )
+        .expect("configure policy");
+
+        Python::with_gil(|py| {
+            let obj = py_policy_snapshot(py).expect("snapshot dict");
+            let dict = obj.bind(py).downcast::<PyDict>().expect("dict");
+            assert_eq!(item::<String>(dict, "on_recorder_error"), "disable");
+            assert!(item::<bool>(dict, "require_trace"));
+            assert!(!item::<bool>(dict, "keep_partial_trace"));
+            assert_eq!(
+                item::<Option<String>>(dict, "log_level").as_deref(),
+                Some("info")
+            );
+            assert_eq!(
+                item::<Option<String>>(dict, "log_file").as_deref(),
+                Some("/tmp/recorder.log")
+            );
+            assert!(item::<bool>(dict, "json_errors"));
+            assert!(!item::<bool>(dict, "module_name_from_globals"));
+            assert!(item::<bool>(dict, "propagate_script_exit"));
+            let io = dict
+                .get_item("io_capture")
+                .expect("get_item")
+                .expect("io_capture present");
+            let io = io.downcast::<PyDict>().expect("io_capture dict");
+            assert!(item::<bool>(io, "line_proxies"));
+            assert!(!item::<bool>(io, "fd_fallback"));
+        });
+
+        // Flip every flag the other way to catch keys pinned to constants.
+        configure_policy_py(
+            Some("abort"),
+            Some(false),
+            Some(true),
+            None,
+            None,
+            Some(false),
+            Some(true),
+            Some(true),
+            Some(true),
+            Some(false),
+        )
+        .expect("configure policy");
+        Python::with_gil(|py| {
+            let obj = py_policy_snapshot(py).expect("snapshot dict");
+            let dict = obj.bind(py).downcast::<PyDict>().expect("dict");
+            assert_eq!(item::<String>(dict, "on_recorder_error"), "abort");
+            assert!(!item::<bool>(dict, "require_trace"));
+            assert!(item::<bool>(dict, "keep_partial_trace"));
+            assert!(!item::<bool>(dict, "json_errors"));
+            assert!(item::<bool>(dict, "module_name_from_globals"));
+            assert!(!item::<bool>(dict, "propagate_script_exit"));
+            let io = dict
+                .get_item("io_capture")
+                .expect("get_item")
+                .expect("io_capture present");
+            let io = io.downcast::<PyDict>().expect("io_capture dict");
+            assert!(item::<bool>(io, "line_proxies"));
+            assert!(item::<bool>(io, "fd_fallback"));
+        });
+        reset_policy_for_tests();
+    }
+
+    #[test]
+    fn blank_log_file_and_log_level_clear_them_in_the_snapshot() {
+        let _guard = EnvGuard::new();
+        reset_policy_for_tests();
+        configure_policy_py(
+            None,
+            None,
+            None,
+            Some("debug"),
+            Some("/tmp/recorder.log"),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("configure policy");
+        configure_policy_py(
+            None,
+            None,
+            None,
+            Some(" "),
+            Some("  "),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("clear policy paths");
+
+        let snap = policy_snapshot();
+        assert_eq!(snap.log_level, None);
+        assert_eq!(snap.log_file, None);
+        Python::with_gil(|py| {
+            let obj = py_policy_snapshot(py).expect("snapshot dict");
+            let dict = obj.bind(py).downcast::<PyDict>().expect("dict");
+            assert!(item::<Option<String>>(dict, "log_level").is_none());
+            assert!(item::<Option<String>>(dict, "log_file").is_none());
+        });
+        reset_policy_for_tests();
+    }
+
     struct EnvGuard;
     impl EnvGuard {
         fn new() -> crate::policy::test_support::EnvGuard {
