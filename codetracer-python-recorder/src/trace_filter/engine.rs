@@ -191,6 +191,9 @@ impl TraceFilterEngine {
     /// Resolve the scope decision for `code`, reusing the cached result
     /// stashed in `co_extra` when available.
     ///
+    /// `module_hint` is the frame's `__name__`; it reaches the classifier
+    /// only when it is a dotted identifier (see `scope_query`).
+    ///
     /// On a hit this is one CPython call (`_PyCode_GetExtra`) plus one
     /// `Arc::clone`. On a miss the classifier runs once, the result is
     /// stored, and future calls hit the cache.
@@ -273,21 +276,20 @@ impl TraceFilterEngine {
         // the filename. If it still couldn't produce a module name we try
         // the `__init__.py`-walking fallback (Python-specific) before
         // running a second classification pass.
-        let mut query = ScopeQuery::new(filename).with_qualname(qualname);
-        if let Some(hint) = module_hint {
-            query = query.with_module_hint(hint);
-        }
-        let resolution = self.classifier.classify(&query);
+        let resolution = self
+            .classifier
+            .classify(&scope_query(filename, qualname, module_hint));
 
         // If the classifier saw no usable module name, try the package
         // discovery fallback from the recorder's module_identity helpers.
+        // This also covers a hint `scope_query` declined to pass on.
         if resolution.module_name().is_none() {
             if let Some(absolute) = resolution.absolute_path() {
                 if let Some(derived) = module_name_from_packages(Path::new(absolute)) {
+                    // Checked here as well so that a name `scope_query`
+                    // would drop does not cost a second, identical pass.
                     if is_valid_module_name(&derived) {
-                        let query = ScopeQuery::new(filename)
-                            .with_qualname(qualname)
-                            .with_module_hint(&derived);
+                        let query = scope_query(filename, qualname, Some(derived.as_str()));
                         return Ok(self.classifier.classify(&query));
                     }
                 }
@@ -306,6 +308,34 @@ impl TraceFilterEngine {
     /// that bypass the Python code-object layer.
     pub fn classifier(&self) -> &Classifier {
         &self.classifier
+    }
+}
+
+/// Build the classifier query for one code object, passing `module_hint`
+/// on only when it is a dotted identifier (`is_valid_module_name`).
+///
+/// The hint is the `__name__` the frame's globals held at `on_py_start`.
+/// The shared classifier keeps a non-blank hint as the scope's package,
+/// ahead of the module it derives from the file, and leaves checking that
+/// the hint names a module to the recorder; `pkg:` rules (with the value
+/// patterns under them) then match that package. A frame's `__name__` is
+/// not always a module name, though: `runpy.run_path` without `run_name`
+/// runs the file as `"<run_path>"`
+/// (<https://docs.python.org/3/library/runpy.html#runpy.run_path>), and code
+/// run through `exec` sees whatever `__name__` its globals hold. Taken as the
+/// package, such a name would keep every `pkg:` rule from matching the
+/// scope. Without a hint the classifier derives the module from the file,
+/// and `TraceFilterEngine::classify` falls back to package discovery when
+/// that yields nothing.
+fn scope_query<'a>(
+    filename: &'a str,
+    qualname: &'a str,
+    module_hint: Option<&'a str>,
+) -> ScopeQuery<'a> {
+    let query = ScopeQuery::new(filename).with_qualname(qualname);
+    match module_hint.filter(|hint| is_valid_module_name(hint)) {
+        Some(hint) => query.with_module_hint(hint),
+        None => query,
     }
 }
 
@@ -603,6 +633,127 @@ mod tests {
             // Silence the "imported PyList unused" warning by referencing
             // `PathBuf` (used by the convert_error utility import path).
             let _ = PathBuf::new();
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn scope_query_passes_on_only_dotted_identifier_hints() {
+        let file = "/project/app/foo.py";
+        // `runpy.run_path` without `run_name` runs a file as "<run_path>";
+        // the others are further `__name__` values that name no module.
+        for name in [
+            "<run_path>",
+            "<string>",
+            "my-plugin",
+            "app..foo",
+            ".app",
+            "app.",
+            "app foo",
+            " app",
+            "",
+            " ",
+        ] {
+            let query = scope_query(file, "foo", Some(name));
+            assert_eq!(
+                query.module_hint, None,
+                "{name:?} must not reach the classifier as a module hint"
+            );
+            assert_eq!(query.filename, file);
+            assert_eq!(query.qualname, Some("foo"));
+        }
+        for name in ["app", "app.foo", "__main__", "_pkg2.mod_3"] {
+            assert_eq!(
+                scope_query(file, "foo", Some(name)).module_hint,
+                Some(name),
+                "{name:?} is a module name and must reach the classifier"
+            );
+        }
+        assert_eq!(scope_query(file, "foo", None).module_hint, None);
+    }
+
+    #[test]
+    fn run_path_name_leaves_the_module_to_the_file() -> RecorderResult<()> {
+        let (config, file_path) = filter_with_pkg_rule(
+            r#"
+            [scope]
+            default_exec = "trace"
+            default_value_action = "allow"
+
+            [[scope.rules]]
+            selector = "pkg:app.foo"
+            exec = "trace"
+            value_default = "redact"
+            "#,
+        )?;
+
+        Python::with_gil(|py| -> RecorderResult<()> {
+            // Loaded the way `runpy.run_path` runs it: as "<run_path>".
+            let module = load_module(
+                py,
+                "<run_path>",
+                &file_path,
+                "def foo(token):\n    return token\n",
+            )?;
+            let code_obj = get_code(&module, "foo")?;
+            let wrapper = CodeObjectWrapper::new(py, &code_obj);
+
+            let engine = TraceFilterEngine::new(config.clone());
+            let resolution = engine.resolve(py, &wrapper, Some("<run_path>"))?;
+            assert_eq!(resolution.module_name(), Some("app.foo"));
+            assert_eq!(resolution.matched_rule_index(), Some(0));
+            assert_eq!(
+                resolution.value_policy().default_action(),
+                ValueAction::Redact
+            );
+
+            // A dotted identifier is still taken as the scope's module. A new
+            // engine starts a new cache generation, so this classifies again.
+            let engine = TraceFilterEngine::new(config);
+            let resolution = engine.resolve(py, &wrapper, Some("plugins.foo"))?;
+            assert_eq!(resolution.module_name(), Some("plugins.foo"));
+            assert_eq!(resolution.matched_rule_index(), None);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn package_discovery_names_a_run_path_scope_outside_every_project() -> RecorderResult<()> {
+        // An inline filter has no project root, so the classifier derives no
+        // module from the file and the `__init__.py` walk has to name it.
+        let inline = r#"
+            [meta]
+            name = "inline"
+            version = 1
+
+            [scope]
+            default_exec = "trace"
+            default_value_action = "allow"
+
+            [[scope.rules]]
+            selector = "pkg:literal:app.foo"
+            exec = "skip"
+        "#;
+        let config = TraceFilterConfig::from_inline_and_paths(&[("inline", inline)], &[])
+            .map_err(convert_error)?;
+
+        let project = tempdir().expect("project");
+        let app_dir = project.path().join("app");
+        fs::create_dir_all(&app_dir).expect("create app dir");
+        fs::write(app_dir.join("__init__.py"), "\n").expect("write __init__");
+        let file_path = app_dir.join("foo.py");
+        let source = "def foo():\n    return 1\n";
+        fs::write(&file_path, source).expect("write module");
+
+        Python::with_gil(|py| -> RecorderResult<()> {
+            let module = load_module(py, "<run_path>", &file_path.to_string_lossy(), source)?;
+            let code_obj = get_code(&module, "foo")?;
+            let wrapper = CodeObjectWrapper::new(py, &code_obj);
+
+            let engine = TraceFilterEngine::new(config);
+            let resolution = engine.resolve(py, &wrapper, Some("<run_path>"))?;
+            assert_eq!(resolution.module_name(), Some("app.foo"));
+            assert_eq!(resolution.exec(), ExecDecision::Skip);
             Ok(())
         })
     }

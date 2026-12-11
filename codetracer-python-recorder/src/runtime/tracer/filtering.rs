@@ -36,6 +36,9 @@ pub(crate) struct FilterCoordinator {
     /// Frame-globals `__name__` captured at `on_py_start`. Forwarded to
     /// the classifier so package selectors resolve correctly even when
     /// the filename doesn't lie under a `__init__.py`-style package tree.
+    /// The engine forwards it only when it is a dotted identifier; a
+    /// placeholder such as `runpy.run_path`'s `"<run_path>"` is kept here
+    /// for naming module-level calls but never reaches the classifier.
     module_name_hints: HashMap<usize, String>,
     stats: FilterStats,
 }

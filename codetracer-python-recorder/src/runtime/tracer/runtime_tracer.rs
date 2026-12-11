@@ -1455,6 +1455,112 @@ sensitive("s3cr3t")
     }
 
     #[test]
+    fn trace_filter_package_rules_reach_a_run_path_script() {
+        // `runpy.run_path` without `run_name` runs the script as
+        // "<run_path>". `start_call()` drives `on_py_start`, which keeps the
+        // frame's `__name__` as the scope's module hint the way the
+        // monitoring callback does; the `pkg:` rule must still match the
+        // module derived from the file.
+        Python::with_gil(|py| {
+            ensure_test_module(py);
+
+            let project = tempfile::tempdir().expect("project dir");
+            let project_root = project.path();
+            let filters_dir = project_root.join(".codetracer");
+            fs::create_dir(&filters_dir).expect("create .codetracer");
+            let filter_path = filters_dir.join("filters.toml");
+            write_filter(
+                &filter_path,
+                r#"
+                [meta]
+                name = "redact-run-path"
+                version = 1
+
+                [scope]
+                default_exec = "trace"
+                default_value_action = "allow"
+
+                [[scope.rules]]
+                selector = "pkg:app.sec"
+                exec = "trace"
+                value_default = "allow"
+
+                [[scope.rules.value_patterns]]
+                selector = "arg:password"
+                action = "redact"
+
+                [[scope.rules.value_patterns]]
+                selector = "local:password"
+                action = "redact"
+                "#,
+            );
+            let config = TraceFilterConfig::from_paths(&[filter_path]).expect("load filter");
+            let engine = Arc::new(TraceFilterEngine::new(config));
+
+            let app_dir = project_root.join("app");
+            fs::create_dir_all(&app_dir).expect("create app dir");
+            let script_path = app_dir.join("sec.py");
+            let body = r#"
+def login(password):
+    start_call()
+    public = "visible"
+    snapshot()
+    return emit_return(len(password))
+
+login("s3cr3t")
+"#;
+            let script = format!("{PRELUDE}\n{body}", PRELUDE = PRELUDE, body = body);
+            fs::write(&script_path, script).expect("write script");
+
+            let mut tracer = RuntimeTracer::new(
+                script_path.to_string_lossy().as_ref(),
+                &[],
+                TraceEventsFileFormat::BinaryV0,
+                None,
+                Some(engine),
+                false,
+            );
+
+            // `run_path` returns a copy of the script's globals.
+            let script_globals = {
+                let _guard = ScopedTracer::new(&mut tracer);
+                py.import("runpy")
+                    .expect("import runpy")
+                    .call_method1("run_path", (script_path.to_string_lossy().as_ref(),))
+                    .expect("execute run_path script")
+            };
+
+            // The tracer did record the placeholder as the hint, so the
+            // classification below went through the hint path.
+            let login_code = script_globals
+                .get_item("login")
+                .and_then(|login| login.getattr("__code__"))
+                .expect("login.__code__")
+                .downcast_into::<PyCode>()
+                .expect("login.__code__ is a code object");
+            let login_code = CodeObjectWrapper::new(py, &login_code);
+            assert_eq!(
+                tracer.filter.module_name_hint(login_code.id()).as_deref(),
+                Some("<run_path>"),
+                "on_py_start should keep the run_path name as the hint"
+            );
+
+            let snapshots = collect_snapshots(tracer.writer.events());
+            let snapshot = find_snapshot_with_vars(&snapshots, &["password", "public"]);
+            assert_var(
+                snapshot,
+                "password",
+                SimpleValue::Raw("<redacted>".to_string()),
+            );
+            assert_var(
+                snapshot,
+                "public",
+                SimpleValue::String("visible".to_string()),
+            );
+        });
+    }
+
+    #[test]
     fn module_import_records_module_name() {
         Python::with_gil(|py| {
             let project = tempfile::tempdir().expect("project dir");
