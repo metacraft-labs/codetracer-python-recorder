@@ -379,6 +379,55 @@ mod tests {
             assert_eq!(derived.as_deref(), Some("pkg.mod"));
         });
     }
+
+    /// Run `probe` with `sys.path` holding exactly `entries`, then restore the
+    /// interpreter's own entries, so the probe cannot match an unrelated root.
+    fn with_sys_path<T>(py: Python<'_>, entries: &[&str], probe: impl FnOnce() -> T) -> T {
+        let sys = py.import("sys").expect("import sys");
+        let sys_path = sys.getattr("path").expect("sys.path");
+        let saved = sys_path.call_method0("copy").expect("copy sys.path");
+        sys_path.call_method0("clear").expect("clear sys.path");
+        for entry in entries {
+            sys_path
+                .call_method1("append", (*entry,))
+                .expect("append sys.path entry");
+        }
+        let result = probe();
+        sys_path.call_method0("clear").expect("clear sys.path");
+        sys_path
+            .call_method1("extend", (saved,))
+            .expect("restore sys.path");
+        result
+    }
+
+    #[test]
+    fn module_name_from_sys_path_matches_entries_only_at_separators() {
+        // Python imports a file through a `sys.path` entry only when the
+        // entry is one of the file's directories
+        // (https://docs.python.org/3/reference/import.html#path-entry-finders).
+        // `/srv/app` is a string prefix of `/srv/application/...` but not a
+        // directory above it, so it must not name the file `lication.tools.run`.
+        Python::with_gil(|py| {
+            let outside = Path::new("/srv/application/tools/run.py");
+            let inside = Path::new("/srv/app/tools/run.py");
+
+            let (outside_name, inside_name) = with_sys_path(py, &["/srv/app"], || {
+                (
+                    module_name_from_sys_path(py, outside),
+                    module_name_from_sys_path(py, inside),
+                )
+            });
+            assert_eq!(outside_name, None);
+            assert_eq!(inside_name.as_deref(), Some("tools.run"));
+
+            // The entry that does contain the file still names it, as
+            // `import application.tools.run` would find it there.
+            let from_parent = with_sys_path(py, &["/srv/app", "/srv"], || {
+                module_name_from_sys_path(py, outside)
+            });
+            assert_eq!(from_parent.as_deref(), Some("application.tools.run"));
+        });
+    }
 }
 pub fn module_name_from_sys_path(py: Python<'_>, path: &Path) -> Option<String> {
     let absolute = normalise_to_posix(path)?;
