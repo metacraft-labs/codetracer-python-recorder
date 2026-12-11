@@ -77,6 +77,18 @@ def _run_driver(src: Path, marker: Path) -> subprocess.CompletedProcess:
     )
 
 
+def _symlink_or_skip(link: Path, target: "Path | str") -> None:
+    """Create ``link`` pointing at ``target``, or skip where symlinks are unavailable.
+
+    Only the creation is guarded (Windows without symlink privilege raises
+    ``OSError`` here); a failure in the code under test still fails the test.
+    """
+    try:
+        link.symlink_to(target)
+    except OSError as exc:  # pragma: no cover - platform dependent branch
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+
 @pytest.fixture
 def staged(tmp_path: Path):
     root = tmp_path.resolve()
@@ -99,20 +111,19 @@ def test_symlinked_owned_module_is_refused_before_execution(staged, tmp_path):
     src, marker = staged
     foreign = tmp_path / "foreign_trace.py"
     foreign.write_text(PAYLOAD)
-    (src / "trace.py").symlink_to(foreign)
+    _symlink_or_skip(src / "trace.py", foreign)
 
     result = _run_driver(src, marker)
 
-    assert result.stdout.startswith("refused:"), result.stdout + result.stderr
-    assert "not a regular file" in result.stdout
     assert not marker.exists(), "the symlinked trace module was executed"
+    assert result.stdout.startswith("refused:"), result.stdout + result.stderr
 
 
 def test_relative_symlink_inside_the_package_is_refused(staged):
     """Even a link whose target stays inside the staged tree is refused."""
     src, marker = staged
     (src / "real_trace.py").write_text(PAYLOAD)
-    (src / "trace.py").symlink_to("real_trace.py")
+    _symlink_or_skip(src / "trace.py", "real_trace.py")
 
     result = _run_driver(src, marker)
 

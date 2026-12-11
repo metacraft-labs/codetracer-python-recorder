@@ -59,8 +59,10 @@ def _owned_reference() -> ModuleType:
         sys.modules[_REFERENCE_NAME] = module
         try:
             spec.loader.exec_module(module)
-            # Kept after the pre-load check above: it also catches a loader
-            # that reports a different file than the one that was checked.
+            # Defence in depth: __file__ is set from owned_path, so this fires
+            # only if trace.py was replaced after the pre-load check, or if the
+            # module rebinds __file__. The module has already run by then; this
+            # keeps it from being cached and used.
             if Path(module.__file__).resolve() != owned_path:
                 raise ImportError("Loaded recorder module does not belong to this package")
             if not callable(getattr(module, "main", None)):
