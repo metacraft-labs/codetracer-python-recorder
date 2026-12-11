@@ -89,11 +89,18 @@ pub fn module_name_from_packages(path: &Path) -> Option<String> {
 }
 
 /// Return true when the supplied module name is a dotted identifier.
+///
+/// Every dot-separated segment must be non-empty and consist of ASCII
+/// letters, digits and `_`, and its first character must not be a digit:
+/// Python identifiers cannot start with one
+/// (<https://docs.python.org/3/reference/lexical_analysis.html#identifiers>).
 pub fn is_valid_module_name(name: &str) -> bool {
     !name.is_empty()
-        && name
-            .split('.')
-            .all(|segment| !segment.is_empty() && segment.chars().all(is_identifier_char))
+        && name.split('.').all(|segment| {
+            !segment.is_empty()
+                && !segment.starts_with(|ch: char| ch.is_ascii_digit())
+                && segment.chars().all(is_identifier_char)
+        })
 }
 
 fn is_identifier_char(ch: char) -> bool {
@@ -250,6 +257,20 @@ mod tests {
             "pkg/mod",
         ] {
             assert!(!is_valid_module_name(name), "{name:?} should be invalid");
+        }
+    }
+
+    #[test]
+    fn is_valid_module_name_rejects_segments_starting_with_a_digit() {
+        // Python identifiers cannot start with a digit
+        // (https://docs.python.org/3/reference/lexical_analysis.html#identifiers),
+        // so no segment of a dotted module name may start with one.
+        for name in ["1abc", "0", "123", "1abc.mod", "pkg.1abc", "pkg.2mod.sub"] {
+            assert!(!is_valid_module_name(name), "{name:?} should be invalid");
+        }
+        // Digits stay legal after a segment's first character.
+        for name in ["abc1", "_1abc", "pkg.mod2", "a1.b2.c3"] {
+            assert!(is_valid_module_name(name), "{name:?} should be valid");
         }
     }
 
