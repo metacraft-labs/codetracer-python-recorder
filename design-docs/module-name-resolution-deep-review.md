@@ -49,7 +49,7 @@ The pure-Python recorder does not perform advanced module-name derivation; all r
 ### 5.2 Filter resolution
 
 1. `TraceFilterEngine::resolve` begins with configuration metadata: project-relative paths, activation roots, and module names supplied by filters.
-2. If no valid module name is present, the engine consults the incoming hint. Failing that, it walks up the filesystem looking for `__init__.py` packages (`module_name_from_packages`) and uses the file stem as a last resort.
+2. The engine passes the incoming hint to the classifier only when it is a dotted identifier (`is_valid_module_name`), so a placeholder such as the `"<run_path>"` that `runpy.run_path` sets without `run_name` never becomes the module name. Without a usable hint the classifier derives the module from the project-relative path. Failing that, the engine walks up the filesystem looking for `__init__.py` packages (`module_name_from_packages`) and uses the file stem as a last resort.
 3. The resulting `ScopeResolution` records the derived module name, relative and absolute paths, and the execution decision; the resolution is cached per code object.
 
 ### 5.3 Runtime naming
