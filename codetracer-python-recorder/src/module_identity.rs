@@ -134,6 +134,7 @@ pub fn normalise_to_posix(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pyo3::types::{PyBytes, PyString};
     use pyo3::Python;
     use std::fs;
     use tempfile::tempdir;
@@ -344,6 +345,55 @@ mod tests {
             assert_eq!(derived, Some(format!("{dir_name}.pkg.mod")));
         });
     }
+
+    #[test]
+    fn module_name_from_sys_path_skips_non_string_entries() {
+        Python::with_gil(|py| {
+            // Python ignores sys.path entries that are not `str` ("Only
+            // strings should be added to sys.path; all other data types are
+            // ignored during import",
+            // https://docs.python.org/3/library/sys.html#sys.path), so such
+            // an entry must not hide a later string root holding the module.
+            let tmp = tempdir().expect("tempdir");
+            let pkg_dir = tmp.path().join("pkg");
+            fs::create_dir_all(&pkg_dir).expect("create pkg");
+            let module_path = pkg_dir.join("mod.py");
+            fs::write(&module_path, "value = 1\n").expect("write module");
+
+            // The Path and bytes entries name `pkg` itself: a lookup that
+            // read them as roots instead of skipping them would derive `mod`.
+            let pkg_root = pkg_dir.to_string_lossy().into_owned();
+            let path_entry = py
+                .import("pathlib")
+                .and_then(|pathlib| pathlib.getattr("Path"))
+                .and_then(|path_type| path_type.call1((pkg_root.as_str(),)))
+                .expect("pathlib.Path entry");
+            let entries = [
+                path_entry,
+                PyBytes::new(py, pkg_root.as_bytes()).into_any(),
+                py.None().into_bound(py),
+                PyString::new(py, &tmp.path().to_string_lossy()).into_any(),
+            ];
+
+            // sys.path becomes [Path, bytes, None, tmp root, <original>...].
+            let sys = py.import("sys").expect("import sys");
+            let sys_path = sys.getattr("path").expect("sys.path");
+            for entry in entries.iter().rev() {
+                sys_path
+                    .call_method1("insert", (0, entry))
+                    .expect("prepend entry");
+            }
+
+            let derived = module_name_from_sys_path(py, module_path.as_path());
+
+            for _ in &entries {
+                sys_path
+                    .call_method1("pop", (0,))
+                    .expect("restore sys.path");
+            }
+            assert_eq!(derived.as_deref(), Some("pkg.mod"));
+        });
+    }
 }
 pub fn module_name_from_sys_path(py: Python<'_>, path: &Path) -> Option<String> {
     let absolute = normalise_to_posix(path)?;
@@ -356,7 +406,14 @@ pub fn module_name_from_sys_path(py: Python<'_>, path: &Path) -> Option<String> 
         .and_then(|dir| normalise_to_posix(dir.as_path()));
 
     for entry in sys_path.iter() {
-        let raw = entry.extract::<String>().ok()?;
+        // Python's import system ignores sys.path entries that are not `str`
+        // (e.g. a `pathlib.Path` or `bytes` appended by user code), so skip
+        // them too rather than abandoning the whole lookup on the first one:
+        // https://docs.python.org/3/library/sys.html#sys.path
+        // https://docs.python.org/3/reference/import.html#path-entry-finders
+        let Ok(raw) = entry.extract::<String>() else {
+            continue;
+        };
         let root = if raw.is_empty() {
             match cwd.as_ref() {
                 Some(current) => current.clone(),
