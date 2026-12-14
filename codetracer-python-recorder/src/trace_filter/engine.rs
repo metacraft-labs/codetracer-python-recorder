@@ -606,4 +606,71 @@ mod tests {
             Ok(())
         })
     }
+
+    /// SEC-749: a file that gets no module from its path, resolved with no
+    /// `__name__` hint, is named by the package walk. A digit-leading
+    /// module (`myapp/migrations/0001_initial.py`, a Django migration) must
+    /// get its own dotted name, so a `pkg:` redaction rule written for it
+    /// applies, and a rule written for its package alone does not.
+    #[test]
+    fn package_fallback_names_a_digit_leading_module_for_pkg_rules() -> RecorderResult<()> {
+        let inline = r#"
+            [meta]
+            name = "inline"
+            version = 1
+
+            [scope]
+            default_exec = "trace"
+            default_value_action = "allow"
+
+            [[scope.rules]]
+            selector = "pkg:literal:myapp.migrations"
+            exec = "skip"
+
+            [[scope.rules]]
+            selector = "pkg:glob:myapp.migrations.*"
+            value_default = "redact"
+        "#;
+        let config = TraceFilterConfig::from_inline_and_paths(&[("inline", inline)], &[])
+            .map_err(convert_error)?;
+
+        Python::with_gil(|py| -> RecorderResult<()> {
+            let root = tempdir().expect("root");
+            let migrations = root.path().join("myapp").join("migrations");
+            fs::create_dir_all(&migrations).expect("create packages");
+            fs::write(root.path().join("myapp").join("__init__.py"), "").expect("init");
+            fs::write(migrations.join("__init__.py"), "").expect("init");
+            let source = "def migrate():\n    secret = 42\n    return secret\n";
+            let file_path = migrations.join("0001_initial.py");
+            fs::write(&file_path, source).expect("write migration");
+
+            let module = load_module(
+                py,
+                "sec749_migration",
+                file_path.to_str().expect("utf-8 path"),
+                source,
+            )?;
+            let code_obj = get_code(&module, "migrate")?;
+            let wrapper = CodeObjectWrapper::new(py, &code_obj);
+
+            let engine = TraceFilterEngine::new(config);
+            let resolution = engine.resolve(py, &wrapper, None)?;
+            assert_eq!(
+                resolution.module_name(),
+                Some("myapp.migrations.0001_initial"),
+                "the module is named by its full dotted path"
+            );
+            assert_eq!(
+                resolution.value_policy().decide(ValueKind::Local, "secret"),
+                ValueAction::Redact,
+                "the pkg:glob redaction rule for the module applies"
+            );
+            assert_eq!(
+                resolution.exec(),
+                ExecDecision::Trace,
+                "the rule for the package alone does not apply to the module"
+            );
+            Ok(())
+        })
+    }
 }

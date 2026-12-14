@@ -70,7 +70,7 @@ pub fn module_name_from_packages(path: &Path) -> Option<String> {
     while let Some(dir) = current {
         if dir.join("__init__.py").exists() {
             if let Some(component) = dir.file_name().and_then(|s| s.to_str()) {
-                if is_valid_module_name(component) {
+                if is_module_segment(component) {
                     segments.push(component.to_string());
                     current = dir.parent();
                     continue;
@@ -82,7 +82,7 @@ pub fn module_name_from_packages(path: &Path) -> Option<String> {
     segments.reverse();
 
     if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-        if stem != "__init__" && is_valid_module_name(stem) {
+        if stem != "__init__" && is_module_segment(stem) {
             segments.push(stem.to_string());
         }
     }
@@ -94,23 +94,20 @@ pub fn module_name_from_packages(path: &Path) -> Option<String> {
     }
 }
 
-/// Return true when the supplied module name is a dotted identifier.
-///
-/// Every dot-separated segment must be non-empty and consist of ASCII
-/// letters, digits and `_`, and its first character must not be a digit:
-/// Python identifiers cannot start with one
-/// (<https://docs.python.org/3/reference/lexical_analysis.html#identifiers>).
-pub fn is_valid_module_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.split('.').all(|segment| {
-            !segment.is_empty()
-                && !segment.starts_with(|ch: char| ch.is_ascii_digit())
-                && segment.chars().all(is_identifier_char)
-        })
-}
+// Whether a name is a dotted module name. SEC-749: this is the shared
+// filter crate's rule, re-exported, so the recorder and the filter engine
+// name a file the same way on every path. A segment may start with a digit:
+// CPython imports such modules (`importlib.import_module` takes any
+// `sys.modules` key; https://docs.python.org/3/library/importlib.html#importlib.import_module),
+// and Django migrations (`app/migrations/0001_initial.py`) and Alembic
+// revisions are named that way.
+pub use codetracer_trace_filter::engine::is_valid_module_name;
 
-fn is_identifier_char(ch: char) -> bool {
-    ch == '_' || ch.is_ascii_alphanumeric()
+/// Whether a file or directory name can be one segment of a module name: a
+/// valid name with no `.` in it. Python imports `pkg/public.api.py` as no
+/// module, so its stem must not become the two segments `public.api`.
+fn is_module_segment(name: &str) -> bool {
+    !name.contains('.') && is_valid_module_name(name)
 }
 
 /// Normalise a filesystem path to a POSIX-style string used by trace filters.
@@ -268,17 +265,77 @@ mod tests {
     }
 
     #[test]
-    fn is_valid_module_name_rejects_segments_starting_with_a_digit() {
-        // Python identifiers cannot start with a digit
-        // (https://docs.python.org/3/reference/lexical_analysis.html#identifiers),
-        // so no segment of a dotted module name may start with one.
-        for name in ["1abc", "0", "123", "1abc.mod", "pkg.1abc", "pkg.2mod.sub"] {
-            assert!(!is_valid_module_name(name), "{name:?} should be invalid");
-        }
-        // Digits stay legal after a segment's first character.
-        for name in ["abc1", "_1abc", "pkg.mod2", "a1.b2.c3"] {
+    fn is_valid_module_name_accepts_segments_starting_with_a_digit() {
+        // SEC-749: CPython imports `myapp.migrations.0001_initial`
+        // (`importlib.import_module`), so a digit-leading segment is part of
+        // a real module name. The validator is the filter crate's, so the
+        // recorder and the filter engine agree.
+        for name in [
+            "0001_initial",
+            "myapp.migrations.0001_initial",
+            "2pkg.mod",
+            "0",
+        ] {
             assert!(is_valid_module_name(name), "{name:?} should be valid");
         }
+    }
+
+    /// Lay out `<root>/myapp/migrations/` as packages and return the
+    /// `migrations` directory.
+    fn migrations_package(root: &Path) -> std::path::PathBuf {
+        let migrations = root.join("myapp").join("migrations");
+        fs::create_dir_all(&migrations).expect("create packages");
+        fs::write(root.join("myapp").join("__init__.py"), "").expect("write __init__");
+        fs::write(migrations.join("__init__.py"), "").expect("write __init__");
+        migrations
+    }
+
+    #[test]
+    fn module_name_from_packages_names_a_digit_leading_module_by_its_full_path() {
+        let tmp = tempdir().expect("tempdir");
+        let migration = migrations_package(tmp.path()).join("0001_initial.py");
+        fs::write(&migration, "").expect("write migration");
+        assert_eq!(
+            module_name_from_packages(migration.as_path()).as_deref(),
+            Some("myapp.migrations.0001_initial")
+        );
+
+        let digit_pkg = tmp.path().join("2pkg");
+        fs::create_dir_all(&digit_pkg).expect("create 2pkg");
+        fs::write(digit_pkg.join("__init__.py"), "").expect("write __init__");
+        let module = digit_pkg.join("mod.py");
+        fs::write(&module, "").expect("write module");
+        assert_eq!(
+            module_name_from_packages(module.as_path()).as_deref(),
+            Some("2pkg.mod")
+        );
+    }
+
+    #[test]
+    fn module_name_from_packages_does_not_split_a_dotted_file_or_directory_name() {
+        // A file or directory name is one segment: `public.api.py` and a
+        // `my.pkg/` directory are no importable module or package, so their
+        // dots must not become segment boundaries.
+        let tmp = tempdir().expect("tempdir");
+        let pkg = tmp.path().join("pkg");
+        fs::create_dir_all(&pkg).expect("create pkg");
+        fs::write(pkg.join("__init__.py"), "").expect("write __init__");
+        let dotted_file = pkg.join("public.api.py");
+        fs::write(&dotted_file, "").expect("write module");
+        assert_ne!(
+            module_name_from_packages(dotted_file.as_path()).as_deref(),
+            Some("pkg.public.api")
+        );
+
+        let dotted_dir = tmp.path().join("my.pkg");
+        fs::create_dir_all(&dotted_dir).expect("create my.pkg");
+        fs::write(dotted_dir.join("__init__.py"), "").expect("write __init__");
+        let module = dotted_dir.join("mod.py");
+        fs::write(&module, "").expect("write module");
+        assert_ne!(
+            module_name_from_packages(module.as_path()).as_deref(),
+            Some("my.pkg.mod")
+        );
     }
 
     #[test]
