@@ -81,10 +81,15 @@ pub fn module_name_from_packages(path: &Path) -> Option<String> {
     }
     segments.reverse();
 
-    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-        if stem != "__init__" && is_module_segment(stem) {
-            segments.push(stem.to_string());
-        }
+    // The file's own name ends the module name. When it cannot be one
+    // segment of one, the file has no name here: falling back to the
+    // packages alone would give it its package's name, and filter rules
+    // written for that package would then apply to it. A scope with no
+    // name fails closed in the filter crate (SEC-749).
+    match path.file_stem().and_then(|s| s.to_str()) {
+        Some("__init__") => {}
+        Some(stem) if is_module_segment(stem) => segments.push(stem.to_string()),
+        _ => return None,
     }
 
     if segments.is_empty() {
@@ -335,6 +340,24 @@ mod tests {
         assert_ne!(
             module_name_from_packages(module.as_path()).as_deref(),
             Some("my.pkg.mod")
+        );
+    }
+
+    #[test]
+    fn module_name_from_packages_never_names_a_module_after_its_package() {
+        // A file whose own name cannot be one segment of a module name gets
+        // no name, never its package's (SEC-749).
+        let tmp = tempdir().expect("tempdir");
+        let migrations = migrations_package(tmp.path());
+        for name in ["0001-initial.py", "public.api.py"] {
+            let file = migrations.join(name);
+            fs::write(&file, "").expect("write module");
+            assert_eq!(module_name_from_packages(file.as_path()), None, "{name}");
+        }
+        // The package itself is still named by its `__init__.py`.
+        assert_eq!(
+            module_name_from_packages(migrations.join("__init__.py").as_path()).as_deref(),
+            Some("myapp.migrations")
         );
     }
 

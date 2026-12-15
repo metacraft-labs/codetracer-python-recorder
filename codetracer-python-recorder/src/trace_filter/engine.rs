@@ -673,4 +673,70 @@ mod tests {
             Ok(())
         })
     }
+
+    /// SEC-749: a file whose own name cannot be part of a module name
+    /// (`myapp/migrations/0001-initial.py`) gets no module name, never its
+    /// package's. Its package's value rules then still apply to it, failing
+    /// closed in the filter crate, and no `pkg:` rule decides its execution.
+    #[test]
+    fn a_file_with_no_module_name_keeps_its_packages_value_rules() -> RecorderResult<()> {
+        let inline = r#"
+            [meta]
+            name = "inline"
+            version = 1
+
+            [scope]
+            default_exec = "trace"
+            default_value_action = "allow"
+
+            [[scope.rules]]
+            selector = "pkg:literal:myapp.migrations"
+            exec = "skip"
+
+            [[scope.rules]]
+            selector = "pkg:glob:myapp.migrations.*"
+            value_default = "redact"
+        "#;
+        let config = TraceFilterConfig::from_inline_and_paths(&[("inline", inline)], &[])
+            .map_err(convert_error)?;
+
+        Python::with_gil(|py| -> RecorderResult<()> {
+            let root = tempdir().expect("root");
+            let migrations = root.path().join("myapp").join("migrations");
+            fs::create_dir_all(&migrations).expect("create packages");
+            fs::write(root.path().join("myapp").join("__init__.py"), "").expect("init");
+            fs::write(migrations.join("__init__.py"), "").expect("init");
+            let source = "def migrate():\n    secret = 42\n    return secret\n";
+            let file_path = migrations.join("0001-initial.py");
+            fs::write(&file_path, source).expect("write migration");
+
+            let module = load_module(
+                py,
+                "sec749_unnamed_migration",
+                file_path.to_str().expect("utf-8 path"),
+                source,
+            )?;
+            let code_obj = get_code(&module, "migrate")?;
+            let wrapper = CodeObjectWrapper::new(py, &code_obj);
+
+            let engine = TraceFilterEngine::new(config);
+            let resolution = engine.resolve(py, &wrapper, None)?;
+            assert_eq!(
+                resolution.module_name(),
+                None,
+                "the file is not named after its package"
+            );
+            assert_eq!(
+                resolution.value_policy().decide(ValueKind::Local, "secret"),
+                ValueAction::Redact,
+                "the package's pkg:glob redaction rule still applies"
+            );
+            assert_eq!(
+                resolution.exec(),
+                ExecDecision::Trace,
+                "no pkg: rule decides the execution of an unnamed file"
+            );
+            Ok(())
+        })
+    }
 }
