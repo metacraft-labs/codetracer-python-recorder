@@ -1584,6 +1584,91 @@ dropper()
         });
     }
 
+    /// A user filter whose `[scope]` default is `allow` does not relax the
+    /// builtin filter's redaction of a sensitive name (SEC-824): `secret` is
+    /// recorded redacted, while `public` is recorded verbatim.
+    #[test]
+    fn user_allow_default_keeps_builtin_redaction() {
+        Python::with_gil(|py| {
+            ensure_test_module(py);
+
+            let project = tempfile::tempdir().expect("project dir");
+            let project_root = project.path();
+            let filters_dir = project_root.join(".codetracer");
+            fs::create_dir(&filters_dir).expect("create .codetracer");
+            let allow_filter_path = filters_dir.join("allow-filter.toml");
+            write_filter(
+                &allow_filter_path,
+                r#"
+                [meta]
+                name = "allow-all"
+                version = 1
+
+                [scope]
+                default_exec = "trace"
+                default_value_action = "allow"
+                "#,
+            );
+
+            let config = TraceFilterConfig::from_inline_and_paths(
+                &[("builtin-default", BUILTIN_TRACE_FILTER)],
+                &[allow_filter_path.clone()],
+            )
+            .expect("load filter chain");
+            let engine = Arc::new(TraceFilterEngine::new(config));
+
+            let app_dir = project_root.join("app");
+            fs::create_dir_all(&app_dir).expect("create app dir");
+            let script_path = app_dir.join("allower.py");
+            let body = r#"
+def allower():
+    secret = "token"
+    public = "visible"
+    snapshot()
+    return public
+
+allower()
+"#;
+            let script = format!("{PRELUDE}\n{body}", PRELUDE = PRELUDE, body = body);
+            fs::write(&script_path, script).expect("write script");
+
+            let mut tracer = RuntimeTracer::new(
+                script_path.to_string_lossy().as_ref(),
+                &[],
+                TraceEventsFileFormat::BinaryV0,
+                None,
+                Some(engine),
+                false,
+            );
+
+            {
+                let _guard = ScopedTracer::new(&mut tracer);
+                LAST_OUTCOME.with(|cell| cell.set(None));
+                let run_code = format!(
+                    "import runpy, sys\nsys.path.insert(0, r\"{}\")\nrunpy.run_path(r\"{}\")",
+                    project_root.display(),
+                    script_path.display()
+                );
+                let run_code_c = CString::new(run_code).expect("script contains nul byte");
+                py.run(run_code_c.as_c_str(), None, None)
+                    .expect("execute allower script");
+            }
+
+            let snapshots = collect_snapshots(tracer.writer.events());
+            let snapshot = find_snapshot_with_vars(&snapshots, &["secret", "public"]);
+            assert_var(
+                snapshot,
+                "secret",
+                SimpleValue::Raw("<redacted>".to_string()),
+            );
+            assert_var(
+                snapshot,
+                "public",
+                SimpleValue::String("visible".to_string()),
+            );
+        });
+    }
+
     #[test]
     fn drop_filters_keep_call_return_pairs_balanced() {
         Python::with_gil(|py| {

@@ -261,11 +261,11 @@
     "codetracer-trace-format": {
       "flake": false,
       "locked": {
-        "lastModified": 1794623567,
-        "narHash": "sha256-YfW/Z9UyN0P3PskEpsvHapQS/i/DeNMe5ubaDY+fFY8=",
+        "lastModified": 1797281307,
+        "narHash": "sha256-4Fao4PL1CNt9DIE8oN3yLJqdaDmCBykpB9egpp4s7H0=",
         "owner": "metacraft-labs",
         "repo": "codetracer-trace-format",
-        "rev": "0218896c99412f1f23e6f0c5ea4fd062f9258118",
+        "rev": "2fd7247df3e29b5375c4850342cc9e770585d40e",
         "type": "github"
       },
       "original": {
@@ -292,11 +292,11 @@
         "standard-hooks-src": "standard-hooks-src"
       },
       "locked": {
-        "lastModified": 1794623449,
-        "narHash": "sha256-B7UgHzCZFF3P+gFeQ5WynDIOnsXWnKFTUCp3YUU9rhk=",
+        "lastModified": 1796226008,
+        "narHash": "sha256-9Pav/E5y3TghN9ZA7tjI/bgZKK7KNwXCBuAEj9Cem9U=",
         "owner": "metacraft-labs",
         "repo": "codetracer-trace-format-nim",
-        "rev": "945cac0859de78478654c4569a6a3b2388efd11f",
+        "rev": "039812b4690e051bfaa8228fd277066a56dd2e55",
         "type": "github"
       },
       "original": {
@@ -1474,7 +1474,9 @@
           "nixos-modules",
           "nixpkgs"
         ],
-        "spectrum": "spectrum"
+        "spectrum": [
+          "codetracer-trace-format-nim"
+        ]
       },
       "locked": {
         "lastModified": 1773018425,
@@ -2556,22 +2558,6 @@
         "owner": "oxalica",
         "repo": "rust-overlay",
         "type": "github"
-      }
-    },
-    "spectrum": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1772189877,
-        "narHash": "sha256-i1p90Rgssb//aNiTDFq46ZG/fk3LmyRLChtp/9lddyA=",
-        "ref": "refs/heads/main",
-        "rev": "fe39e122d898f66e89ffa17d4f4209989ccb5358",
-        "revCount": 1255,
-        "type": "git",
-        "url": "https://spectrum-os.org/git/spectrum"
-      },
-      "original": {
-        "type": "git",
-        "url": "https://spectrum-os.org/git/spectrum"
       }
     },
     "standard-hooks-src": {
