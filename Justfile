@@ -109,9 +109,14 @@ verify-cli-convention:
     PYTHON_RECORDER_PYTHON="$(uv run --directory codetracer-python-recorder which python)" \
         bash codetracer-python-recorder/tests/verify-cli-convention-no-silent-skip.sh
 
-# Run Rust unit tests without default features to link Python C library
+# Run Rust unit tests without default features to link Python C library.
+#
+# `cargo test --doc` is separate because nextest does not execute doctests.
+# The compile-fail doctest on `Tracer::on_raise` is the guarantee that a
+# non-local monitoring callback cannot return `CallbackOutcome::DisableLocation`.
 cargo-test:
     uv run cargo nextest run --manifest-path codetracer-python-recorder/Cargo.toml --workspace --no-default-features
+    uv run cargo test --doc --manifest-path codetracer-python-recorder/Cargo.toml --workspace --no-default-features
 
 bench:
     just venv
