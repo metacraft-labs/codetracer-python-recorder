@@ -200,7 +200,7 @@ impl RuntimeTracer {
             lifecycle,
             function_ids: HashMap::new(),
             io: IoCoordinator::new(),
-            filter: FilterCoordinator::new(trace_filter),
+            filter: FilterCoordinator::new(trace_filter, module_name_from_globals),
             module_name_from_globals,
             streaming_encoder: StreamingValueEncoder::new(),
             assignment_reconstructor: AssignmentReconstructor::new(),
