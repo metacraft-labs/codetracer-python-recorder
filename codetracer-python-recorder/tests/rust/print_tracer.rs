@@ -1,5 +1,6 @@
 use codetracer_python_recorder::tracer::{
-    events_union, CallbackOutcome, CallbackResult, MonitoringEvents,
+    events_union, CallbackOutcome, CallbackResult, MonitoringEvents, NonLocalCallbackOutcome,
+    NonLocalCallbackResult,
 };
 use codetracer_python_recorder::{
     install_tracer, uninstall_tracer, CodeObjectWrapper, EventSet, Tracer,
@@ -221,12 +222,12 @@ impl Tracer for CountingTracer {
         code: &CodeObjectWrapper,
         offset: i32,
         _exc: &Bound<'_, PyAny>,
-    ) -> CallbackResult {
+    ) -> NonLocalCallbackResult {
         PY_THROW_COUNT.fetch_add(1, Ordering::SeqCst);
         if let Ok(Some(line)) = code.line_for_offset(py, offset as u32) {
             println!("PY_THROW at {}", line);
         }
-        Ok(CallbackOutcome::Continue)
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 
     fn on_py_unwind(
@@ -235,12 +236,12 @@ impl Tracer for CountingTracer {
         code: &CodeObjectWrapper,
         offset: i32,
         _exc: &Bound<'_, PyAny>,
-    ) -> CallbackResult {
+    ) -> NonLocalCallbackResult {
         PY_UNWIND_COUNT.fetch_add(1, Ordering::SeqCst);
         if let Ok(Some(line)) = code.line_for_offset(py, offset as u32) {
             println!("PY_UNWIND at {}", line);
         }
-        Ok(CallbackOutcome::Continue)
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 
     fn on_raise(
@@ -249,12 +250,12 @@ impl Tracer for CountingTracer {
         code: &CodeObjectWrapper,
         offset: i32,
         _exc: &Bound<'_, PyAny>,
-    ) -> CallbackResult {
+    ) -> NonLocalCallbackResult {
         RAISE_COUNT.fetch_add(1, Ordering::SeqCst);
         if let Ok(Some(line)) = code.line_for_offset(py, offset as u32) {
             println!("RAISE at {}", line);
         }
-        Ok(CallbackOutcome::Continue)
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 
     fn on_reraise(
@@ -263,12 +264,12 @@ impl Tracer for CountingTracer {
         code: &CodeObjectWrapper,
         offset: i32,
         _exc: &Bound<'_, PyAny>,
-    ) -> CallbackResult {
+    ) -> NonLocalCallbackResult {
         RERAISE_COUNT.fetch_add(1, Ordering::SeqCst);
         if let Ok(Some(line)) = code.line_for_offset(py, offset as u32) {
             println!("RERAISE at {}", line);
         }
-        Ok(CallbackOutcome::Continue)
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 
     fn on_exception_handled(
@@ -277,12 +278,12 @@ impl Tracer for CountingTracer {
         code: &CodeObjectWrapper,
         offset: i32,
         _exc: &Bound<'_, PyAny>,
-    ) -> CallbackResult {
+    ) -> NonLocalCallbackResult {
         EXCEPTION_HANDLED_COUNT.fetch_add(1, Ordering::SeqCst);
         if let Ok(Some(line)) = code.line_for_offset(py, offset as u32) {
             println!("EXCEPTION_HANDLED at {}", line);
         }
-        Ok(CallbackOutcome::Continue)
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 
     // fn on_stop_iteration(
@@ -305,12 +306,12 @@ impl Tracer for CountingTracer {
         offset: i32,
         _call: &Bound<'_, PyAny>,
         _arg0: Option<&Bound<'_, PyAny>>,
-    ) -> CallbackResult {
+    ) -> NonLocalCallbackResult {
         C_RETURN_COUNT.fetch_add(1, Ordering::SeqCst);
         if let Ok(Some(line)) = code.line_for_offset(py, offset as u32) {
             println!("C_RETURN at {}", line);
         }
-        Ok(CallbackOutcome::Continue)
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 
     fn on_c_raise(
@@ -320,12 +321,12 @@ impl Tracer for CountingTracer {
         offset: i32,
         _call: &Bound<'_, PyAny>,
         _arg0: Option<&Bound<'_, PyAny>>,
-    ) -> CallbackResult {
+    ) -> NonLocalCallbackResult {
         C_RAISE_COUNT.fetch_add(1, Ordering::SeqCst);
         if let Ok(Some(line)) = code.line_for_offset(py, offset as u32) {
             println!("C_RAISE at {}", line);
         }
-        Ok(CallbackOutcome::Continue)
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 }
 

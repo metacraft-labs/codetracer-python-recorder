@@ -6,7 +6,7 @@ use crate::ffi;
 use crate::logging::with_error_code;
 use crate::monitoring::{
     events_union, CallbackOutcome, CallbackResult, CorrelationMarker, EventSet, MonitoringEvents,
-    Tracer,
+    NonLocalCallbackOutcome, NonLocalCallbackResult, Tracer,
 };
 use crate::policy::policy_snapshot;
 use crate::runtime::activation::ActivationExitKind;
@@ -615,9 +615,11 @@ impl Tracer for RuntimeTracer {
         code: &CodeObjectWrapper,
         _offset: i32,
         exception: &Bound<'_, PyAny>,
-    ) -> CallbackResult {
-        if let Some(outcome) = self.evaluate_gate(py, code, false) {
-            return Ok(outcome);
+    ) -> NonLocalCallbackResult {
+        // `allow_disable` is false, so the gate's only success value is
+        // `Continue`. PY_THROW cannot carry a disable request.
+        if self.evaluate_gate(py, code, false).is_some() {
+            return Ok(NonLocalCallbackOutcome::Continue);
         }
 
         log_event(py, code, "on_py_throw", None);
@@ -646,7 +648,7 @@ impl Tracer for RuntimeTracer {
         }
         self.register_call_record(py, code, args);
 
-        Ok(CallbackOutcome::Continue)
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 
     fn on_py_unwind(
@@ -655,7 +657,10 @@ impl Tracer for RuntimeTracer {
         code: &CodeObjectWrapper,
         _offset: i32,
         exception: &Bound<'_, PyAny>,
-    ) -> CallbackResult {
+    ) -> NonLocalCallbackResult {
+        // `allow_disable` is false, so a successful edge is `Continue`.
+        // Drop that local outcome: PY_UNWIND's public result cannot name
+        // `DisableLocation`.
         self.handle_return_edge(
             py,
             code,
@@ -665,6 +670,7 @@ impl Tracer for RuntimeTracer {
             Some(ActivationExitKind::Completed),
             false,
         )
+        .map(|_outcome| NonLocalCallbackOutcome::Continue)
     }
 
     fn set_exit_status(&mut self, _py: Python<'_>, exit_code: Option<i32>) -> PyResult<()> {
