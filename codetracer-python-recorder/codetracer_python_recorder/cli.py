@@ -230,6 +230,19 @@ def _parse_args(argv: Sequence[str]) -> RecorderCLIConfig:
             "Use '--no-propagate-script-exit' to force a zero exit status."
         ),
     )
+    parser.add_argument(
+        "--monitoring-tool-id",
+        type=int,
+        default=None,
+        help=(
+            "Pin the sys.monitoring tool id (an integer from 0 to 5). "
+            "Without this flag the recorder uses DEBUGGER_ID (0) and, when that "
+            "id is already taken, the next free id among 3 and 4. An explicit id "
+            "is not replaced when another tool holds it. "
+            "CODETRACER_MONITORING_TOOL_ID accepts the same integer, or 'auto' "
+            "to clear a pin."
+        ),
+    )
     # P6.2 (Column-Aware-Tracing-And-Deminification milestone):
     # recorder-side autoformat of minified Python sources via ``black``.
     # Defaults to ``True`` so the recorder matches the JS recorder's
@@ -402,6 +415,13 @@ def _parse_args(argv: Sequence[str]) -> RecorderCLIConfig:
         policy["module_name_from_globals"] = known.module_name_from_globals
     if known.propagate_script_exit is not None:
         policy["propagate_script_exit"] = known.propagate_script_exit
+    if known.monitoring_tool_id is not None:
+        if not 0 <= known.monitoring_tool_id <= 5:
+            parser.error(
+                f"invalid --monitoring-tool-id {known.monitoring_tool_id} "
+                "(expected an integer from 0 to 5)"
+            )
+        policy["monitoring_tool_id"] = known.monitoring_tool_id
 
     # P0.2 (Performance + E2E Coverage): set the env-var bridge so the
     # managed-upload session (codetracer_python_recorder.session) and

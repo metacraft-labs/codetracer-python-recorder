@@ -170,6 +170,7 @@ action = "drop"
 
 - Module-level activations no longer appear as the ambiguous `<module>` label. When the recorder sees `co_qualname == "<module>"`, it first reuses the frame's `__name__`, then falls back to trace-filter hints, `sys.path` roots, and package markers so scripts report `<__main__>` while real modules keep their dotted names (e.g., `<my_pkg.mod>` or `<boto3.session>`).
 - The globals-derived naming flow ships enabled by default; disable it temporarily with `--no-module-name-from-globals`, `codetracer.configure_policy(module_name_from_globals=False)`, or `CODETRACER_MODULE_NAME_FROM_GLOBALS=0` if you need to compare against the legacy resolver.
+- The recorder claims `sys.monitoring`'s debugger id (`DEBUGGER_ID`, 0). Pin another id from 0 through 5 with `--monitoring-tool-id`, `CODETRACER_MONITORING_TOOL_ID`, or `configure_policy(monitoring_tool_id=N)`. When that choice is not pinned and the id is already in use, the recorder takes the next free id among 3 and 4. A pinned id that is already held is an error naming the other tool. The id is released when the session stops.
 - The angle-bracket convention remains for module entries so downstream tooling can distinguish top-level activations at a glance.
 - Traces will still emit `<module>` for synthetic filenames (`<stdin>`, `<string>`), frozen/importlib bootstrap frames, or exotic loaders that omit filenames entirely. This preserves previous behaviour when no reliable name exists.
 

@@ -2,16 +2,47 @@
 
 use super::env::configure_policy_from_env;
 use super::model::{
-    apply_policy_update, policy_snapshot, OnRecorderError, PolicyPath, PolicyUpdate,
+    apply_policy_update, parse_monitoring_tool_id, policy_snapshot, MonitoringToolIdUpdate,
+    OnRecorderError, PolicyPath, PolicyUpdate,
 };
 use crate::ffi;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyBool, PyDict};
 use std::path::PathBuf;
 use std::str::FromStr;
 
+/// Argument for `configure_policy(monitoring_tool_id=...)`.
+///
+/// Omitted arguments stay as [`ToolIdArg::Leave`] (the PyO3 default, inserted
+/// as Rust when the caller does not pass the keyword). An explicit Python
+/// `None` is [`ToolIdArg::Auto`] and clears a pin. An int is [`ToolIdArg::Value`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ToolIdArg {
+    /// The caller did not pass `monitoring_tool_id`.
+    Leave,
+    /// Select a tool id automatically.
+    Auto,
+    /// Caller-supplied id, validated before it is stored.
+    Value(i64),
+}
+
+impl<'py> FromPyObject<'py> for ToolIdArg {
+    fn extract_bound(ob: &Bound<'py, PyAny>) -> PyResult<Self> {
+        if ob.is_none() {
+            return Ok(ToolIdArg::Auto);
+        }
+        // `bool` is a subclass of `int`; reject it so `True` does not pin id 1.
+        if ob.is_instance_of::<PyBool>() {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                "monitoring_tool_id must be an integer from 0 to 5, or None",
+            ));
+        }
+        Ok(ToolIdArg::Value(ob.extract()?))
+    }
+}
+
 #[pyfunction(name = "configure_policy")]
-#[pyo3(signature = (on_recorder_error=None, require_trace=None, keep_partial_trace=None, log_level=None, log_file=None, json_errors=None, io_capture_line_proxies=None, io_capture_fd_fallback=None, module_name_from_globals=None, propagate_script_exit=None))]
+#[pyo3(signature = (on_recorder_error=None, require_trace=None, keep_partial_trace=None, log_level=None, log_file=None, json_errors=None, io_capture_line_proxies=None, io_capture_fd_fallback=None, module_name_from_globals=None, propagate_script_exit=None, monitoring_tool_id=ToolIdArg::Leave))]
 pub fn configure_policy_py(
     on_recorder_error: Option<&str>,
     require_trace: Option<bool>,
@@ -23,6 +54,7 @@ pub fn configure_policy_py(
     io_capture_fd_fallback: Option<bool>,
     module_name_from_globals: Option<bool>,
     propagate_script_exit: Option<bool>,
+    monitoring_tool_id: ToolIdArg,
 ) -> PyResult<()> {
     let mut update = PolicyUpdate::default();
 
@@ -74,6 +106,17 @@ pub fn configure_policy_py(
         update.propagate_script_exit = Some(value);
     }
 
+    match monitoring_tool_id {
+        ToolIdArg::Leave => {}
+        ToolIdArg::Auto => {
+            update.monitoring_tool_id = Some(MonitoringToolIdUpdate::Automatic);
+        }
+        ToolIdArg::Value(value) => {
+            let id = parse_monitoring_tool_id(value).map_err(ffi::map_recorder_error)?;
+            update.monitoring_tool_id = Some(MonitoringToolIdUpdate::Pin(id));
+        }
+    }
+
     apply_policy_update(update);
     Ok(())
 }
@@ -112,6 +155,10 @@ pub fn py_policy_snapshot(py: Python<'_>) -> PyResult<PyObject> {
         snapshot.module_name_from_globals,
     )?;
     dict.set_item("propagate_script_exit", snapshot.propagate_script_exit)?;
+    match snapshot.monitoring_tool_id {
+        Some(id) => dict.set_item("monitoring_tool_id", id)?,
+        None => dict.set_item("monitoring_tool_id", py.None())?,
+    }
 
     let io_dict = PyDict::new(py);
     io_dict.set_item("line_proxies", snapshot.io_capture.line_proxies)?;
@@ -140,6 +187,7 @@ mod tests {
             Some(true),
             Some(true),
             Some(true),
+            ToolIdArg::Value(4),
         )
         .expect("configure policy via PyO3 facade");
 
@@ -160,6 +208,7 @@ mod tests {
         assert!(snap.io_capture.fd_fallback);
         assert!(snap.module_name_from_globals);
         assert!(snap.propagate_script_exit);
+        assert_eq!(snap.monitoring_tool_id, Some(4));
         reset_policy_for_tests();
     }
 
@@ -177,6 +226,7 @@ mod tests {
             None,
             None,
             None,
+            ToolIdArg::Leave,
         )
         .expect_err("invalid variant should error");
         // Ensure the error maps through map_recorder_error by checking the display text.
@@ -218,6 +268,7 @@ mod tests {
             Some(false),
             Some(false),
             Some(true),
+            ToolIdArg::Leave,
         )
         .expect("configure policy");
 
@@ -268,6 +319,7 @@ mod tests {
             Some(false),
             Some(false),
             Some(true),
+            ToolIdArg::Value(3),
         )
         .expect("configure policy");
 
@@ -288,6 +340,7 @@ mod tests {
             assert!(item::<bool>(dict, "json_errors"));
             assert!(!item::<bool>(dict, "module_name_from_globals"));
             assert!(item::<bool>(dict, "propagate_script_exit"));
+            assert_eq!(item::<Option<u8>>(dict, "monitoring_tool_id"), Some(3));
             let io = dict
                 .get_item("io_capture")
                 .expect("get_item")
@@ -309,6 +362,7 @@ mod tests {
             Some(true),
             Some(true),
             Some(false),
+            ToolIdArg::Auto,
         )
         .expect("configure policy");
         Python::with_gil(|py| {
@@ -320,6 +374,7 @@ mod tests {
             assert!(!item::<bool>(dict, "json_errors"));
             assert!(item::<bool>(dict, "module_name_from_globals"));
             assert!(!item::<bool>(dict, "propagate_script_exit"));
+            assert_eq!(item::<Option<u8>>(dict, "monitoring_tool_id"), None);
             let io = dict
                 .get_item("io_capture")
                 .expect("get_item")
@@ -346,6 +401,7 @@ mod tests {
             None,
             None,
             None,
+            ToolIdArg::Value(1),
         )
         .expect("configure policy");
         configure_policy_py(
@@ -359,6 +415,7 @@ mod tests {
             None,
             None,
             None,
+            ToolIdArg::Leave,
         )
         .expect("clear policy paths");
 
@@ -387,6 +444,7 @@ mod tests {
                 super::super::env::ENV_CAPTURE_IO,
                 super::super::env::ENV_MODULE_NAME_FROM_GLOBALS,
                 super::super::env::ENV_PROPAGATE_SCRIPT_EXIT,
+                super::super::env::ENV_MONITORING_TOOL_ID,
             ])
         }
     }

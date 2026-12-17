@@ -79,29 +79,30 @@ def test_explicit_override_pins_the_requested_tool_id(
     api_id = sys.monitoring.PROFILER_ID
     cli_id = FREE_TOOL_IDS[0]
     monkeypatch.delenv("CODETRACER_MONITORING_TOOL_ID", raising=False)
-
-    monkeypatch.setenv("CODETRACER_MONITORING_TOOL_ID", str(env_id))
-    session = codetracer.start(tmp_path / "env")
     try:
-        assert _tools_named(TOOL_NAME) == [env_id]
-        assert codetracer.policy_snapshot()["monitoring_tool_id"] == env_id
-    finally:
-        session.stop()
+        monkeypatch.setenv("CODETRACER_MONITORING_TOOL_ID", str(env_id))
+        session = codetracer.start(tmp_path / "env")
+        try:
+            assert _tools_named(TOOL_NAME) == [env_id]
+            assert codetracer.policy_snapshot()["monitoring_tool_id"] == env_id
+        finally:
+            session.stop()
 
-    monkeypatch.delenv("CODETRACER_MONITORING_TOOL_ID", raising=False)
-    codetracer.configure_policy(monitoring_tool_id=api_id)
-    session = codetracer.start(tmp_path / "api", apply_env_policy=False)
-    try:
-        assert _tools_named(TOOL_NAME) == [api_id]
-        assert codetracer.policy_snapshot()["monitoring_tool_id"] == api_id
+        monkeypatch.delenv("CODETRACER_MONITORING_TOOL_ID", raising=False)
+        codetracer.configure_policy(monitoring_tool_id=api_id)
+        session = codetracer.start(tmp_path / "api", apply_env_policy=False)
+        try:
+            assert _tools_named(TOOL_NAME) == [api_id]
+            assert codetracer.policy_snapshot()["monitoring_tool_id"] == api_id
+        finally:
+            session.stop()
+
+        script = tmp_path / "entry.py"
+        script.write_text("print('tool id')\n", encoding="utf-8")
+        config = _parse_args(["--monitoring-tool-id", str(cli_id), str(script)])
+        assert config.policy_overrides["monitoring_tool_id"] == cli_id
     finally:
-        session.stop()
         _unpin()
-
-    script = tmp_path / "entry.py"
-    script.write_text("print('tool id')\n", encoding="utf-8")
-    config = _parse_args(["--monitoring-tool-id", str(cli_id), str(script)])
-    assert config.policy_overrides["monitoring_tool_id"] == cli_id
 
 
 def test_falls_back_to_the_next_free_id_when_the_debugger_id_is_taken(
@@ -125,7 +126,17 @@ def test_falls_back_to_the_next_free_id_when_the_debugger_id_is_taken(
             session.stop()
         assert sys.monitoring.get_tool(FREE_TOOL_IDS[0]) is None
         assert sys.monitoring.get_tool(sys.monitoring.DEBUGGER_ID) == "other-debugger"
+
+        # 3 is the first free id and is now taken too, so the next one is 4.
+        _hold(FREE_TOOL_IDS[0], "free-slot-a")
+        session = codetracer.start(tmp_path / "next", apply_env_policy=False)
+        try:
+            assert _tools_named(TOOL_NAME) == [FREE_TOOL_IDS[1]]
+        finally:
+            session.stop()
+        assert sys.monitoring.get_tool(FREE_TOOL_IDS[1]) is None
     finally:
+        _release(FREE_TOOL_IDS[0])
         _release(sys.monitoring.DEBUGGER_ID)
 
 

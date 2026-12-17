@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Changed
+
+- The recorder registers with `sys.monitoring` on `DEBUGGER_ID` (0) instead of the hard-coded optimizer id 5. `CODETRACER_MONITORING_TOOL_ID`, `--monitoring-tool-id`, and `configure_policy(monitoring_tool_id=...)` pin an id in the documented range 0 through 5. When the preferred id is not pinned and is already in use, the recorder takes the next free id among 3 and 4. A pinned id that is taken, or a search with no free id left, fails with an error naming the tool that holds each conflicting id. The id is released when the session stops.
+
 ## [0.3.0] - 2025-10-28
 
 ### Added

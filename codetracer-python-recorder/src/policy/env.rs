@@ -1,6 +1,9 @@
 //! Environment variable parsing for recorder policy overrides.
 
-use crate::policy::model::{apply_policy_update, OnRecorderError, PolicyPath, PolicyUpdate};
+use crate::policy::model::{
+    apply_policy_update, parse_monitoring_tool_id, MonitoringToolIdUpdate, OnRecorderError,
+    PolicyPath, PolicyUpdate,
+};
 use recorder_errors::{usage, ErrorCode, RecorderResult};
 use std::env;
 use std::str::FromStr;
@@ -23,6 +26,12 @@ pub const ENV_CAPTURE_IO: &str = "CODETRACER_CAPTURE_IO";
 pub const ENV_MODULE_NAME_FROM_GLOBALS: &str = "CODETRACER_MODULE_NAME_FROM_GLOBALS";
 /// Environment variable toggling whether the recorder mirrors script exit codes.
 pub const ENV_PROPAGATE_SCRIPT_EXIT: &str = "CODETRACER_PROPAGATE_SCRIPT_EXIT";
+/// Environment variable pinning the `sys.monitoring` tool id.
+///
+/// An integer from 0 to 5 pins that id. An empty value or `auto` clears a
+/// pin and lets the recorder choose. When the variable is unset, a previous
+/// pin is left unchanged.
+pub const ENV_MONITORING_TOOL_ID: &str = "CODETRACER_MONITORING_TOOL_ID";
 
 /// Load policy overrides from environment variables.
 pub fn configure_policy_from_env() -> RecorderResult<()> {
@@ -72,8 +81,29 @@ pub fn configure_policy_from_env() -> RecorderResult<()> {
         update.propagate_script_exit = Some(parse_bool(&value)?);
     }
 
+    if let Ok(value) = env::var(ENV_MONITORING_TOOL_ID) {
+        update.monitoring_tool_id = Some(parse_monitoring_tool_id_env(&value)?);
+    }
+
     apply_policy_update(update);
     Ok(())
+}
+
+fn parse_monitoring_tool_id_env(value: &str) -> RecorderResult<MonitoringToolIdUpdate> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return Ok(MonitoringToolIdUpdate::Automatic);
+    }
+    let parsed = trimmed.parse::<i64>().map_err(|_| {
+        usage!(
+            ErrorCode::InvalidPolicyValue,
+            "invalid monitoring_tool_id '{}' (expected an integer from 0 to 5, or 'auto')",
+            trimmed
+        )
+    })?;
+    Ok(MonitoringToolIdUpdate::Pin(parse_monitoring_tool_id(
+        parsed,
+    )?))
 }
 
 fn parse_bool(value: &str) -> RecorderResult<bool> {
@@ -155,6 +185,7 @@ mod tests {
         std::env::set_var(ENV_CAPTURE_IO, "proxies,fd");
         std::env::set_var(ENV_MODULE_NAME_FROM_GLOBALS, "true");
         std::env::set_var(ENV_PROPAGATE_SCRIPT_EXIT, "true");
+        std::env::set_var(ENV_MONITORING_TOOL_ID, "4");
 
         configure_policy_from_env().expect("configure from env");
         let snap = policy_snapshot();
@@ -171,6 +202,7 @@ mod tests {
         assert!(snap.io_capture.fd_fallback);
         assert!(snap.module_name_from_globals);
         assert!(snap.propagate_script_exit);
+        assert_eq!(snap.monitoring_tool_id, Some(4));
     }
 
     #[test]
@@ -339,6 +371,35 @@ mod tests {
     }
 
     #[test]
+    fn monitoring_tool_id_env_pins_trims_and_auto_clears() {
+        let _guard = EnvGuard::new();
+        let snap = accepted(ENV_MONITORING_TOOL_ID, "  2\n");
+        assert_eq!(snap.monitoring_tool_id, Some(2));
+
+        std::env::set_var(ENV_MONITORING_TOOL_ID, "auto");
+        configure_policy_from_env().expect("clear pin");
+        assert_eq!(policy_snapshot().monitoring_tool_id, None);
+
+        std::env::set_var(ENV_MONITORING_TOOL_ID, "5");
+        configure_policy_from_env().expect("pin optimizer id");
+        assert_eq!(policy_snapshot().monitoring_tool_id, Some(5));
+        std::env::set_var(ENV_MONITORING_TOOL_ID, "   ");
+        configure_policy_from_env().expect("blank clears the pin");
+        assert_eq!(policy_snapshot().monitoring_tool_id, None);
+    }
+
+    #[test]
+    fn monitoring_tool_id_env_rejects_out_of_range_and_non_integers() {
+        let _guard = EnvGuard::new();
+        for raw in ["6", "-1", "1.5", "debugger", "99"] {
+            let err = configure_with(ENV_MONITORING_TOOL_ID, raw)
+                .expect_err(&format!("{raw:?} must be rejected"));
+            assert_eq!(err.code, ErrorCode::InvalidPolicyValue, "{raw:?}");
+        }
+        assert!(policy_snapshot().monitoring_tool_id.is_none());
+    }
+
+    #[test]
     fn log_level_env_is_trimmed_and_blank_clears_it() {
         let _guard = EnvGuard::new();
         let snap = configure_with(ENV_LOG_LEVEL, "  debug \n").expect("parse");
@@ -362,6 +423,7 @@ mod tests {
                 ENV_CAPTURE_IO,
                 ENV_MODULE_NAME_FROM_GLOBALS,
                 ENV_PROPAGATE_SCRIPT_EXIT,
+                ENV_MONITORING_TOOL_ID,
             ])
         }
     }
