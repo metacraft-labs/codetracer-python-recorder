@@ -327,20 +327,27 @@ impl Tracer for RuntimeTracer {
         code: &CodeObjectWrapper,
         _offset: i32,
     ) -> CallbackResult {
-        let globals_name = match capture_frame(py, code) {
-            Ok(snapshot) => {
-                let mapping = snapshot.globals().unwrap_or_else(|| snapshot.locals());
-                mapping
-                    .get_item("__name__")
-                    .ok()
-                    .flatten()
-                    .and_then(|value| value.extract::<String>().ok())
-                    .map(|name| name.trim().to_string())
-                    .filter(|name| !name.is_empty())
-            }
-            Err(_) => None,
-        };
-        self.filter.set_module_name_hint(code.id(), globals_name);
+        // Reading `__name__` walks the live frame stack. Do that only when
+        // the policy wants globals-derived module names. With the flag off,
+        // skip the capture entirely and do not store a hint;
+        // `FilterCoordinator` also refuses to forward one, so filtering and
+        // the cached module name come from the filesystem resolver.
+        if self.module_name_from_globals {
+            let globals_name = match capture_frame(py, code) {
+                Ok(snapshot) => {
+                    let mapping = snapshot.globals().unwrap_or_else(|| snapshot.locals());
+                    mapping
+                        .get_item("__name__")
+                        .ok()
+                        .flatten()
+                        .and_then(|value| value.extract::<String>().ok())
+                        .map(|name| name.trim().to_string())
+                        .filter(|name| !name.is_empty())
+                }
+                Err(_) => None,
+            };
+            self.filter.set_module_name_hint(code.id(), globals_name);
+        }
 
         if let Some(outcome) = self.evaluate_gate(py, code, true) {
             return Ok(outcome);
