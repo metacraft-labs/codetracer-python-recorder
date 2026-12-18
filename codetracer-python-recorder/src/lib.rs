@@ -1,8 +1,11 @@
 //! Runtime tracing module backed by PyO3.
 //!
-//! Tracer implementations must return `CallbackResult` from every callback so they can
-//! signal when CPython should disable further monitoring for a location by propagating
-//! the `sys.monitoring.DISABLE` sentinel.
+//! Local `sys.monitoring` callbacks return [`CallbackResult`] so they can ask
+//! CPython to disable further monitoring for a location by propagating the
+//! `sys.monitoring.DISABLE` sentinel. Non-local callbacks return
+//! [`NonLocalCallbackResult`]: errors still propagate, but the success type
+//! cannot request a disable. CPython 3.12 and 3.13 raise `ValueError` when a
+//! non-local callback returns the sentinel.
 
 pub mod code_object;
 mod errors;
@@ -26,7 +29,7 @@ pub use crate::monitoring as tracer;
 // `src/runtime/autoformat.rs` for the full API.
 pub use crate::monitoring::{
     flush_installed_tracer, install_tracer, uninstall_tracer, CallbackOutcome, CallbackResult,
-    EventSet, Tracer,
+    EventSet, NonLocalCallbackOutcome, NonLocalCallbackResult, Tracer,
 };
 pub use crate::runtime::autoformat;
 pub use crate::session::{
