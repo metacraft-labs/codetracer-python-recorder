@@ -2,15 +2,19 @@
   "program": "motion_reference",
   "language": "python",
   "entry": "motion_reference.py",
-  "files": ["motion_reference.py", "motion_helper.py"],
+  "files": [
+    "motion_reference.py",
+    "motion_helper.py"
+  ],
   "capabilities": {
     "closures": true,
     "exceptions": true,
     "multi_file": true,
-    "column_aware": true,
+    "column_aware": false,
     "async": false
   },
   "unsupported": {
-    "async": "C14 is covered by the separate motion_async_reference program, not this one."
+    "async": "C14 is covered by the separate motion_async_reference program, not this one.",
+    "column_aware": "CPython tracing emits one line event per line, so multiple statements on one line share a single step."
   }
 }
