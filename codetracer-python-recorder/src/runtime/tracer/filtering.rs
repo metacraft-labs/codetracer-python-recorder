@@ -33,21 +33,43 @@ pub(crate) struct FilterCoordinator {
     /// O(1) and the set is small (one entry per ignored code object,
     /// freed when the tracer resets).
     ignored_code_ids: HashSet<usize>,
-    /// Frame-globals `__name__` captured at `on_py_start`. Forwarded to
-    /// the classifier so package selectors resolve correctly even when
-    /// the filename doesn't lie under a `__init__.py`-style package tree.
+    /// Frame-globals `__name__` captured at `on_py_start` while
+    /// `module_name_from_globals` is enabled. Forwarded to the classifier
+    /// so package selectors resolve from that name even when the filename
+    /// doesn't lie under a `__init__.py`-style package tree. The map stays
+    /// empty while the flag is off, and lookups refuse to return a hint,
+    /// so classification falls back to the filesystem resolver.
     module_name_hints: HashMap<usize, String>,
+    /// Mirrors `RecorderPolicy::module_name_from_globals` for this tracer.
+    /// When false, hints are neither stored nor passed to `TraceFilterEngine`.
+    module_name_from_globals: bool,
     stats: FilterStats,
 }
 
 impl FilterCoordinator {
-    pub(crate) fn new(engine: Option<Arc<TraceFilterEngine>>) -> Self {
+    pub(crate) fn new(
+        engine: Option<Arc<TraceFilterEngine>>,
+        module_name_from_globals: bool,
+    ) -> Self {
         Self {
             engine,
             ignored_code_ids: HashSet::new(),
             module_name_hints: HashMap::new(),
+            module_name_from_globals,
             stats: FilterStats::default(),
         }
+    }
+
+    /// Hint to forward into the filter engine.
+    ///
+    /// Returns `None` when the policy disables globals-derived module names,
+    /// even if a hint was stored earlier. Callers then classify from the
+    /// filename alone.
+    fn resolution_hint(&self, code_id: usize) -> Option<&str> {
+        if !self.module_name_from_globals {
+            return None;
+        }
+        self.module_name_hints.get(&code_id).map(String::as_str)
     }
 
     pub(crate) fn engine(&self) -> Option<&Arc<TraceFilterEngine>> {
@@ -73,7 +95,7 @@ impl FilterCoordinator {
         // `engine.resolve` returns a cached entry from `co_extra` on hit;
         // on miss it classifies and stores.  Either way the cost is one
         // `_PyCode_GetExtra` call on the hot path.
-        let hint = self.module_name_hints.get(&code.id()).map(|s| s.as_str());
+        let hint = self.resolution_hint(code.id());
         match engine.resolve(py, code, hint) {
             Ok(resolution) => Some(resolution),
             Err(_) => None,
@@ -89,6 +111,12 @@ impl FilterCoordinator {
     }
 
     pub(crate) fn set_module_name_hint(&mut self, code_id: usize, hint: Option<String>) {
+        // Opting out must not leave a hint that a later resolve could
+        // consult. Drop any existing entry and ignore the new value.
+        if !self.module_name_from_globals {
+            self.module_name_hints.remove(&code_id);
+            return;
+        }
         match hint {
             Some(value) => {
                 self.module_name_hints.insert(code_id, value);
@@ -100,6 +128,9 @@ impl FilterCoordinator {
     }
 
     pub(crate) fn module_name_hint(&self, code_id: usize) -> Option<String> {
+        if !self.module_name_from_globals {
+            return None;
+        }
         self.module_name_hints.get(&code_id).cloned()
     }
 
@@ -161,7 +192,7 @@ impl FilterCoordinator {
     ) -> Option<Arc<ScopeResolution>> {
         let engine = self.engine.as_ref()?;
         let code_id = code.id();
-        let hint = self.module_name_hints.get(&code_id).map(|s| s.as_str());
+        let hint = self.resolution_hint(code_id);
         match engine.resolve(py, code, hint) {
             Ok(resolution) => Some(resolution),
             Err(err) => {
@@ -231,5 +262,32 @@ impl FilterStats {
             "value_redactions": serde_json::Value::Object(redactions),
             "value_drops": serde_json::Value::Object(drops),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FilterCoordinator;
+
+    /// The coordinator holds the line on its own: with the policy off it
+    /// neither stores a `__name__` hint nor hands one out, so no caller of
+    /// `set_module_name_hint` can reintroduce globals-derived names.
+    #[test]
+    fn module_name_hints_follow_the_globals_policy() {
+        let mut enabled = FilterCoordinator::new(None, true);
+        enabled.set_module_name_hint(7, Some("spoofed.name".to_string()));
+        assert_eq!(enabled.module_name_hint(7).as_deref(), Some("spoofed.name"));
+        assert_eq!(enabled.resolution_hint(7), Some("spoofed.name"));
+        enabled.set_module_name_hint(7, None);
+        assert_eq!(enabled.module_name_hint(7), None);
+
+        let mut disabled = FilterCoordinator::new(None, false);
+        disabled.set_module_name_hint(7, Some("spoofed.name".to_string()));
+        assert_eq!(disabled.module_name_hint(7), None);
+        assert_eq!(disabled.resolution_hint(7), None);
+        assert!(
+            disabled.module_name_hints.is_empty(),
+            "flag off: no hint may be stored"
+        );
     }
 }

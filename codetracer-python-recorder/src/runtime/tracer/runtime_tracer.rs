@@ -200,7 +200,7 @@ impl RuntimeTracer {
             lifecycle,
             function_ids: HashMap::new(),
             io: IoCoordinator::new(),
-            filter: FilterCoordinator::new(trace_filter),
+            filter: FilterCoordinator::new(trace_filter, module_name_from_globals),
             module_name_from_globals,
             streaming_encoder: StreamingValueEncoder::new(),
             assignment_reconstructor: AssignmentReconstructor::new(),
@@ -468,8 +468,9 @@ mod tests {
     use crate::policy;
     use crate::runtime::tracer::filtering::is_real_filename;
     use crate::trace_filter::config::TraceFilterConfig;
+    use crate::trace_filter::engine::{ExecDecision, ValueAction, ValueKind};
     use codetracer_trace_types::{FullValueRecord, StepRecord, TraceLowLevelEvent, ValueRecord};
-    use pyo3::types::{PyAny, PyCode, PyModule};
+    use pyo3::types::{PyAny, PyCode, PyDict, PyModule};
     use pyo3::wrap_pyfunction;
     use serde::Deserialize;
     use std::cell::Cell;
@@ -1499,6 +1500,219 @@ sensitive("s3cr3t")
             assert_eq!(resolved, "<my_pkg.mod>");
 
             sys_path.call_method1("pop", (0,)).expect("pop temp root");
+        });
+    }
+
+    /// What filtering and module-name resolution did with a module whose
+    /// `__name__` disagrees with the path the filesystem resolver would use.
+    struct GlobalsHintObservation {
+        function_names: Vec<String>,
+        secret: SimpleValue,
+        cached_module: String,
+        secret_action: ValueAction,
+    }
+
+    /// Execute `my_pkg/mod.py` with `__name__ == "spoofed.name"`.
+    ///
+    /// The filter redacts values only for the spoofed package. The filesystem
+    /// resolver, given a project-relative path `my_pkg/mod.py`, names the
+    /// module `my_pkg.mod` and leaves `secret` allowed. `start_call()` drives
+    /// the real `on_py_start` path, which is where a globals hint would be
+    /// captured and handed to the filter.
+    fn observe_globals_hint_policy(
+        py: Python<'_>,
+        module_name_from_globals: bool,
+    ) -> GlobalsHintObservation {
+        ensure_test_module(py);
+
+        let project = tempfile::tempdir().expect("project dir");
+        let project_root = project.path();
+        let pkg_dir = project_root.join("my_pkg");
+        fs::create_dir_all(&pkg_dir).expect("create package dir");
+        fs::write(pkg_dir.join("__init__.py"), "").expect("write package init");
+        let module_path = pkg_dir.join("mod.py");
+        // The executed source is compiled with this filename; the bytes on
+        // disk only need to exist so a package walk agrees with the
+        // path-derived name.
+        fs::write(&module_path, "secret = \"token\"\n").expect("write module");
+
+        let filters_dir = project_root.join(".codetracer");
+        fs::create_dir(&filters_dir).expect("create .codetracer");
+        let filter_path = filters_dir.join("filters.toml");
+        write_filter(
+            &filter_path,
+            r#"
+            [meta]
+            name = "spoofed-name"
+            version = 1
+
+            [scope]
+            default_exec = "trace"
+            default_value_action = "allow"
+
+            [[scope.rules]]
+            selector = "pkg:literal:spoofed.name"
+            exec = "trace"
+            value_default = "redact"
+            "#,
+        );
+        let config = TraceFilterConfig::from_paths(&[filter_path]).expect("load filter");
+        let engine = Arc::new(TraceFilterEngine::new(config));
+        let mut tracer = RuntimeTracer::new(
+            module_path.to_string_lossy().as_ref(),
+            &[],
+            TraceEventsFileFormat::BinaryV0,
+            None,
+            Some(engine),
+            module_name_from_globals,
+        );
+
+        let source = format!("{PRELUDE}\nsecret = \"token\"\nstart_call()\nsnapshot()\n");
+        let filename = module_path.to_string_lossy().into_owned();
+        let builtins = py.import("builtins").expect("builtins");
+        let code_obj: Bound<'_, PyCode> = builtins
+            .getattr("compile")
+            .expect("compile builtin")
+            .call1((source.as_str(), filename.as_str(), "exec"))
+            .expect("compile module")
+            .downcast_into()
+            .expect("PyCode");
+        let globals = PyDict::new(py);
+        globals
+            .set_item("__name__", "spoofed.name")
+            .expect("set __name__");
+        globals
+            .set_item("__file__", filename.as_str())
+            .expect("set __file__");
+        globals
+            .set_item("__builtins__", &builtins)
+            .expect("set builtins");
+
+        {
+            let _guard = ScopedTracer::new(&mut tracer);
+            LAST_OUTCOME.with(|cell| cell.set(None));
+            builtins
+                .getattr("exec")
+                .expect("exec builtin")
+                .call1((&code_obj, &globals))
+                .expect("execute module with spoofed __name__");
+        }
+
+        let wrapper = CodeObjectWrapper::new(py, &code_obj);
+        let resolution = tracer
+            .filter
+            .cached_resolution(py, &wrapper)
+            .expect("filter resolution for the module");
+        let cached_module = resolution
+            .module_name()
+            .expect("filesystem or globals resolution must name the module")
+            .to_string();
+        let secret_action = resolution.value_policy().decide(ValueKind::Local, "secret");
+        assert_eq!(
+            resolution.exec(),
+            ExecDecision::Trace,
+            "the scenario traces both names; only the value policy differs"
+        );
+
+        let function_names = tracer
+            .writer
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                TraceLowLevelEvent::Function(record) => Some(record.name.clone()),
+                _ => None,
+            })
+            .collect();
+        let snapshots = collect_snapshots(tracer.writer.events());
+        let secret = find_snapshot_with_vars(&snapshots, &["secret"])
+            .vars
+            .get("secret")
+            .expect("secret value")
+            .clone();
+
+        GlobalsHintObservation {
+            function_names,
+            secret,
+            cached_module,
+            secret_action,
+        }
+    }
+
+    /// Filtering and the cached module name follow `__name__` only while
+    /// `module_name_from_globals` is enabled.
+    ///
+    /// The file is `my_pkg/mod.py`, so the filesystem resolver yields
+    /// `my_pkg.mod`. The frame's `__name__` is `spoofed.name`, and the filter
+    /// redacts `secret` only for that package. With the flag on, py-start
+    /// captures that hint and both the cached module and the recorded value
+    /// follow it. With the flag off, no hint is captured or consulted, so the
+    /// cached module stays `my_pkg.mod` and `secret` is recorded verbatim.
+    #[test]
+    fn module_name_from_globals_policy_gates_hint_for_filtering() {
+        Python::with_gil(|py| {
+            let enabled = observe_globals_hint_policy(py, true);
+            assert_eq!(
+                enabled.cached_module, "spoofed.name",
+                "flag on: cached module name must come from __name__"
+            );
+            assert_eq!(
+                enabled.secret_action,
+                ValueAction::Redact,
+                "flag on: the pkg rule for the globals name must apply"
+            );
+            assert_eq!(
+                enabled.secret,
+                SimpleValue::Raw("<redacted>".to_string()),
+                "flag on: secret is redacted because __name__ matched the filter"
+            );
+            assert!(
+                enabled
+                    .function_names
+                    .iter()
+                    .any(|name| name == "<spoofed.name>"),
+                "flag on: module call should be named from __name__, saw {:?}",
+                enabled.function_names
+            );
+            assert!(
+                !enabled
+                    .function_names
+                    .iter()
+                    .any(|name| name == "<my_pkg.mod>"),
+                "flag on: filesystem name must not be recorded, saw {:?}",
+                enabled.function_names
+            );
+
+            let disabled = observe_globals_hint_policy(py, false);
+            assert_eq!(
+                disabled.cached_module, "my_pkg.mod",
+                "flag off: cached module name must come from the filesystem resolver, not __name__"
+            );
+            assert_eq!(
+                disabled.secret_action,
+                ValueAction::Allow,
+                "flag off: the pkg rule for __name__ must not apply"
+            );
+            assert_eq!(
+                disabled.secret,
+                SimpleValue::String("token".to_string()),
+                "flag off: secret stays verbatim because filtering ignored __name__"
+            );
+            assert!(
+                disabled
+                    .function_names
+                    .iter()
+                    .any(|name| name == "<my_pkg.mod>"),
+                "flag off: module call should be named from the filesystem, saw {:?}",
+                disabled.function_names
+            );
+            assert!(
+                !disabled
+                    .function_names
+                    .iter()
+                    .any(|name| name == "<spoofed.name>"),
+                "flag off: __name__ must not be recorded, saw {:?}",
+                disabled.function_names
+            );
         });
     }
 

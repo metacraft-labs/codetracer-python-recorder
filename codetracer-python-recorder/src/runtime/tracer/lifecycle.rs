@@ -340,7 +340,7 @@ mod tests {
                 &mut *writer,
                 &outputs,
                 1,
-                &FilterCoordinator::new(None),
+                &FilterCoordinator::new(None, true),
                 &mut PathTables::new(true),
             )
             .expect("begin lifecycle");
