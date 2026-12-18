@@ -228,3 +228,34 @@ def test_invalid_tool_id_is_rejected(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert "99" in error_text
     assert "0" in error_text
     assert "5" in error_text
+
+
+def test_unexpected_use_tool_id_failure_is_not_reported_as_a_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only ``ValueError`` means "id taken"; other failures propagate as-is.
+
+    Otherwise a broken ``use_tool_id`` would send the search on to the next
+    id and end in a misleading "already in use" error.
+    """
+    _unpin()
+    real_use_tool_id = sys.monitoring.use_tool_id
+    attempts: list[int] = []
+
+    def broken_use_tool_id(tool_id: int, name: str) -> None:
+        attempts.append(tool_id)
+        raise RuntimeError("use_tool_id exploded")
+
+    monkeypatch.setattr(sys.monitoring, "use_tool_id", broken_use_tool_id)
+    session = None
+    try:
+        with pytest.raises(RuntimeError, match="use_tool_id exploded") as excinfo:
+            session = codetracer.start(tmp_path, apply_env_policy=False)
+        assert "ERR_MONITORING_TOOL_ID_IN_USE" not in str(excinfo.value)
+        assert attempts == [sys.monitoring.DEBUGGER_ID]
+        assert codetracer.is_tracing() is False
+    finally:
+        monkeypatch.setattr(sys.monitoring, "use_tool_id", real_use_tool_id)
+        if session is not None:
+            session.stop()
+    assert _tools_named(TOOL_NAME) == []

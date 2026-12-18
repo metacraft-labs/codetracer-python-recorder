@@ -521,6 +521,7 @@ mod tests {
             None,
             Some(false),
             Some(false),
+            policy::ToolIdArg::auto(),
         )
         .expect("reset recorder policy");
     }
@@ -754,6 +755,7 @@ result = compute()\n"
                 Some(false),
                 Some(false),
                 Some(false),
+                None,
             )
             .expect("enable io capture proxies");
 
@@ -847,6 +849,7 @@ result = compute()\n"
                 Some(true),
                 Some(false),
                 Some(false),
+                None,
             )
             .expect("enable io capture with fd fallback");
 
@@ -957,6 +960,7 @@ result = compute()\n"
                 Some(false),
                 Some(false),
                 Some(false),
+                None,
             )
             .expect("enable proxies without fd fallback");
 
@@ -2551,6 +2555,7 @@ snapshot()
                 None,
                 None,
                 None,
+                None,
             )
             .expect("capture output through the line proxies");
             let project = tempfile::tempdir().expect("project dir");
@@ -3102,6 +3107,7 @@ snapshot()
                 None,
                 Some(false),
                 Some(false),
+                None,
             )
             .expect("enable require_trace policy");
 
@@ -3210,6 +3216,7 @@ snapshot()
                 None,
                 Some(false),
                 Some(false),
+                None,
             )
             .expect("enable keep_partial policy");
 

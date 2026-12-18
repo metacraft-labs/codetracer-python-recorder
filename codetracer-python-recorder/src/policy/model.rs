@@ -1,7 +1,7 @@
 //! Policy data structures and in-memory management.
 
 use once_cell::sync::OnceCell;
-use recorder_errors::{usage, ErrorCode, RecorderError};
+use recorder_errors::{usage, ErrorCode, RecorderError, RecorderResult};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::RwLock;
@@ -73,6 +73,9 @@ pub struct RecorderPolicy {
     pub io_capture: IoCapturePolicy,
     pub module_name_from_globals: bool,
     pub propagate_script_exit: bool,
+    /// `Some` pins that `sys.monitoring` tool id. `None` selects one
+    /// automatically, starting at `DEBUGGER_ID`.
+    pub monitoring_tool_id: Option<u8>,
 }
 
 impl Default for RecorderPolicy {
@@ -87,8 +90,57 @@ impl Default for RecorderPolicy {
             io_capture: IoCapturePolicy::default(),
             module_name_from_globals: true,
             propagate_script_exit: false,
+            monitoring_tool_id: None,
         }
     }
+}
+
+/// Documented `sys.monitoring` tool ids are the inclusive range 0..=5.
+/// https://docs.python.org/3/library/sys.monitoring.html#tool-identifiers
+pub(crate) const MONITORING_TOOL_ID_MAX: u8 = 5;
+
+/// Parse a caller-supplied tool id. Values outside 0..=5 fail here, before
+/// `sys.monitoring.use_tool_id` sees them.
+pub(crate) fn parse_monitoring_tool_id(value: i64) -> RecorderResult<u8> {
+    match u8::try_from(value) {
+        Ok(id) if id <= MONITORING_TOOL_ID_MAX => Ok(id),
+        _ => Err(usage!(
+            ErrorCode::InvalidPolicyValue,
+            "invalid monitoring_tool_id {} (expected an integer from 0 to 5)",
+            value
+        )),
+    }
+}
+
+/// Parse the text form of a tool id, shared by `CODETRACER_MONITORING_TOOL_ID`
+/// and `configure_policy(monitoring_tool_id="...")`.
+///
+/// An integer from 0 to 5 pins that id. A blank value or `auto` (any case)
+/// clears a pin, the same way a blank `log_file` clears the log file.
+pub(crate) fn parse_monitoring_tool_id_text(value: &str) -> RecorderResult<MonitoringToolIdUpdate> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return Ok(MonitoringToolIdUpdate::Automatic);
+    }
+    let parsed = trimmed.parse::<i64>().map_err(|_| {
+        usage!(
+            ErrorCode::InvalidPolicyValue,
+            "invalid monitoring_tool_id '{}' (expected an integer from 0 to 5, or 'auto')",
+            trimmed
+        )
+    })?;
+    Ok(MonitoringToolIdUpdate::Pin(parse_monitoring_tool_id(
+        parsed,
+    )?))
+}
+
+/// How one policy update changes the monitoring tool id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MonitoringToolIdUpdate {
+    /// Drop an explicit pin and select an id automatically.
+    Automatic,
+    /// Require this id. Startup fails if another tool already holds it.
+    Pin(u8),
 }
 
 impl RecorderPolicy {
@@ -133,6 +185,12 @@ impl RecorderPolicy {
         if let Some(propagate_script_exit) = update.propagate_script_exit {
             self.propagate_script_exit = propagate_script_exit;
         }
+        if let Some(tool_id) = update.monitoring_tool_id {
+            self.monitoring_tool_id = match tool_id {
+                MonitoringToolIdUpdate::Automatic => None,
+                MonitoringToolIdUpdate::Pin(id) => Some(id),
+            };
+        }
     }
 }
 
@@ -156,6 +214,7 @@ pub(crate) struct PolicyUpdate {
     pub(crate) io_capture_fd_fallback: Option<bool>,
     pub(crate) module_name_from_globals: Option<bool>,
     pub(crate) propagate_script_exit: Option<bool>,
+    pub(crate) monitoring_tool_id: Option<MonitoringToolIdUpdate>,
 }
 
 /// Snapshot the current policy.

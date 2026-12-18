@@ -124,6 +124,9 @@ pub enum ErrorCode {
     GlobalsIntrospectionFailed,
     /// Attempted to install multiple tracers simultaneously.
     TracerInstallConflict,
+    /// The requested `sys.monitoring` tool id is already registered, or every
+    /// id the recorder is allowed to claim is already registered.
+    MonitoringToolIdInUse,
     /// General IO failure propagated from lower layers.
     Io,
     /// Invalid runtime policy configuration value.
@@ -156,6 +159,7 @@ impl ErrorCode {
             ErrorCode::FrameIntrospectionFailed => "ERR_FRAME_INTROSPECTION_FAILED",
             ErrorCode::GlobalsIntrospectionFailed => "ERR_GLOBALS_INTROSPECTION_FAILED",
             ErrorCode::TracerInstallConflict => "ERR_TRACER_INSTALL_CONFLICT",
+            ErrorCode::MonitoringToolIdInUse => "ERR_MONITORING_TOOL_ID_IN_USE",
             ErrorCode::Io => "ERR_IO",
             ErrorCode::InvalidPolicyValue => "ERR_INVALID_POLICY_VALUE",
             ErrorCode::TraceMissing => "ERR_TRACE_MISSING",
@@ -186,6 +190,7 @@ impl ErrorCode {
             "ERR_FRAME_INTROSPECTION_FAILED" => Some(ErrorCode::FrameIntrospectionFailed),
             "ERR_GLOBALS_INTROSPECTION_FAILED" => Some(ErrorCode::GlobalsIntrospectionFailed),
             "ERR_TRACER_INSTALL_CONFLICT" => Some(ErrorCode::TracerInstallConflict),
+            "ERR_MONITORING_TOOL_ID_IN_USE" => Some(ErrorCode::MonitoringToolIdInUse),
             "ERR_IO" => Some(ErrorCode::Io),
             "ERR_INVALID_POLICY_VALUE" => Some(ErrorCode::InvalidPolicyValue),
             "ERR_TRACE_MISSING" => Some(ErrorCode::TraceMissing),
@@ -654,6 +659,7 @@ mod tests {
             ErrorCode::FrameIntrospectionFailed,
             ErrorCode::GlobalsIntrospectionFailed,
             ErrorCode::TracerInstallConflict,
+            ErrorCode::MonitoringToolIdInUse,
             ErrorCode::Io,
             ErrorCode::InvalidPolicyValue,
             ErrorCode::TraceMissing,
