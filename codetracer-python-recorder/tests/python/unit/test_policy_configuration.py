@@ -20,6 +20,7 @@ def reset_policy() -> None:
         json_errors=False,
         module_name_from_globals=True,
         propagate_script_exit=False,
+        monitoring_tool_id="auto",
     )
     yield
     codetracer.configure_policy(
@@ -31,6 +32,7 @@ def reset_policy() -> None:
         json_errors=False,
         module_name_from_globals=True,
         propagate_script_exit=False,
+        monitoring_tool_id="auto",
     )
 
 
@@ -45,6 +47,7 @@ def test_configure_policy_overrides_values(tmp_path: Path) -> None:
         json_errors=True,
         module_name_from_globals=True,
         propagate_script_exit=True,
+        monitoring_tool_id=3,
     )
 
     snapshot = codetracer.policy_snapshot()
@@ -56,6 +59,7 @@ def test_configure_policy_overrides_values(tmp_path: Path) -> None:
     assert snapshot["json_errors"] is True
     assert snapshot["module_name_from_globals"] is True
     assert snapshot["propagate_script_exit"] is True
+    assert snapshot["monitoring_tool_id"] == 3
 
 
 def test_policy_env_configuration(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -68,6 +72,7 @@ def test_policy_env_configuration(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     monkeypatch.setenv("CODETRACER_JSON_ERRORS", "yes")
     monkeypatch.setenv("CODETRACER_MODULE_NAME_FROM_GLOBALS", "true")
     monkeypatch.setenv("CODETRACER_PROPAGATE_SCRIPT_EXIT", "true")
+    monkeypatch.setenv("CODETRACER_MONITORING_TOOL_ID", "2")
 
     codetracer.configure_policy_from_env()
 
@@ -80,6 +85,7 @@ def test_policy_env_configuration(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     assert snapshot["json_errors"] is True
     assert snapshot["module_name_from_globals"] is True
     assert snapshot["propagate_script_exit"] is True
+    assert snapshot["monitoring_tool_id"] == 2
 
 
 def test_clearing_log_configuration(tmp_path: Path) -> None:

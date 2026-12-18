@@ -9,13 +9,16 @@ pub(crate) mod test_support;
 #[allow(unused_imports)]
 pub use env::{
     configure_policy_from_env, ENV_CAPTURE_IO, ENV_JSON_ERRORS, ENV_KEEP_PARTIAL_TRACE,
-    ENV_LOG_FILE, ENV_LOG_LEVEL, ENV_MODULE_NAME_FROM_GLOBALS, ENV_ON_RECORDER_ERROR,
-    ENV_PROPAGATE_SCRIPT_EXIT, ENV_REQUIRE_TRACE,
+    ENV_LOG_FILE, ENV_LOG_LEVEL, ENV_MODULE_NAME_FROM_GLOBALS, ENV_MONITORING_TOOL_ID,
+    ENV_ON_RECORDER_ERROR, ENV_PROPAGATE_SCRIPT_EXIT, ENV_REQUIRE_TRACE,
 };
+#[allow(unused_imports)]
+pub(crate) use ffi::ToolIdArg;
 #[allow(unused_imports)]
 pub use ffi::{configure_policy_py, py_configure_policy_from_env, py_policy_snapshot};
 #[allow(unused_imports)]
 pub use model::PolicyParseError;
+pub(crate) use model::MONITORING_TOOL_ID_MAX;
 #[allow(unused_imports)]
 pub use model::{policy_snapshot, IoCapturePolicy, OnRecorderError, RecorderPolicy};
 
@@ -46,6 +49,7 @@ mod tests {
         assert!(!snap.io_capture.fd_fallback);
         assert!(snap.module_name_from_globals);
         assert!(!snap.propagate_script_exit);
+        assert!(snap.monitoring_tool_id.is_none());
     }
 
     #[test]
@@ -62,6 +66,7 @@ mod tests {
         update.io_capture_fd_fallback = Some(true);
         update.module_name_from_globals = Some(true);
         update.propagate_script_exit = Some(true);
+        update.monitoring_tool_id = Some(crate::policy::model::MonitoringToolIdUpdate::Pin(2));
 
         apply_policy_update(update);
 
@@ -76,6 +81,7 @@ mod tests {
         assert!(snap.io_capture.fd_fallback);
         assert!(snap.module_name_from_globals);
         assert!(snap.propagate_script_exit);
+        assert_eq!(snap.monitoring_tool_id, Some(2));
         reset_policy();
     }
 
@@ -92,6 +98,7 @@ mod tests {
         std::env::set_var(ENV_CAPTURE_IO, "proxies,fd");
         std::env::set_var(ENV_MODULE_NAME_FROM_GLOBALS, "true");
         std::env::set_var(ENV_PROPAGATE_SCRIPT_EXIT, "true");
+        std::env::set_var(ENV_MONITORING_TOOL_ID, "3");
 
         configure_policy_from_env().expect("configure from env");
 
@@ -108,6 +115,7 @@ mod tests {
         assert!(snap.io_capture.fd_fallback);
         assert!(snap.module_name_from_globals);
         assert!(snap.propagate_script_exit);
+        assert_eq!(snap.monitoring_tool_id, Some(3));
         reset_policy();
     }
 
@@ -283,6 +291,7 @@ mod tests {
                 ENV_CAPTURE_IO,
                 ENV_MODULE_NAME_FROM_GLOBALS,
                 ENV_PROPAGATE_SCRIPT_EXIT,
+                ENV_MONITORING_TOOL_ID,
             ] {
                 std::env::remove_var(key);
             }

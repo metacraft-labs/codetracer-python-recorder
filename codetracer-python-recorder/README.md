@@ -69,6 +69,22 @@ or activated virtual environments behave identically to `python script.py`.
 The recorder does **not** consult `CODETRACER_FORMAT`; the format is always
 CTFS.
 
+### `sys.monitoring` tool id
+
+The recorder registers with [`sys.monitoring`](https://docs.python.org/3/library/sys.monitoring.html#tool-identifiers)
+on the debugger id (`DEBUGGER_ID`, 0). When another tool already holds it,
+the recorder takes the next free id among 3 and 4; it never takes the
+coverage (1), profiler (2) or optimizer (5) ids on its own. The id is released
+when the session stops.
+
+Pin an id from 0 through 5 with `--monitoring-tool-id N`,
+`CODETRACER_MONITORING_TOOL_ID=N`, or
+`codetracer.configure_policy(monitoring_tool_id=N)`. A pinned id is never
+replaced: if another tool holds it, starting the session fails with
+`ERR_MONITORING_TOOL_ID_IN_USE`, naming that tool. Set the variable to `auto`
+(or pass `monitoring_tool_id="auto"`) to clear a pin; as with the other
+policy keywords, `monitoring_tool_id=None` leaves the setting unchanged.
+
 ### Converting traces to JSON / text
 
 Because the recorder writes only CTFS, human-readable inspection is delegated
