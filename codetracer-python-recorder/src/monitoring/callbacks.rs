@@ -17,7 +17,9 @@ use recorder_errors::ErrorCode;
 use super::api::Tracer;
 use super::{register_callback, EventId, EventSet, MonitoringEvents, ToolId};
 
-pub use super::{CallbackFn, CallbackOutcome, CallbackResult};
+pub use super::{
+    CallbackFn, CallbackOutcome, CallbackResult, NonLocalCallbackOutcome, NonLocalCallbackResult,
+};
 
 /// Global tracer state shared between callback invocations and installer.
 pub(super) struct Global {
@@ -100,9 +102,9 @@ pub(super) fn lock_global(py: Python<'_>) -> MutexGuard<'static, Option<Global>>
     try_lock_global(py).expect("GLOBAL mutex poisoned")
 }
 
-fn catch_callback<F>(label: &'static str, callback: F) -> CallbackResult
+fn catch_callback<T, F>(label: &'static str, callback: F) -> PyResult<T>
 where
-    F: FnOnce() -> CallbackResult,
+    F: FnOnce() -> PyResult<T>,
 {
     match catch_unwind(AssertUnwindSafe(callback)) {
         Ok(result) => result,
@@ -110,15 +112,15 @@ where
     }
 }
 
-fn call_tracer_with_code<'py, F>(
+fn call_tracer_with_code<'py, T, F>(
     py: Python<'py>,
     guard: &mut Option<Global>,
     code: &Bound<'py, PyCode>,
     label: &'static str,
     callback: F,
-) -> CallbackResult
+) -> PyResult<T>
 where
-    F: FnOnce(&mut dyn Tracer, &CodeObjectWrapper) -> CallbackResult,
+    F: FnOnce(&mut dyn Tracer, &CodeObjectWrapper) -> PyResult<T>,
 {
     let global = guard.as_mut().expect("tracer installed");
     let wrapper = global.registry.get_or_insert(py, code);
@@ -137,6 +139,22 @@ fn handle_callback_result(
             .as_ref()
             .map(|global| global.disable_sentinel.clone_ref(py))
             .unwrap_or_else(|| py.None())),
+        Err(err) => handle_callback_error(py, guard, err),
+    }
+}
+
+/// Translate a non-local callback into the object CPython sees.
+///
+/// Success is always `None` (keep monitoring). [`NonLocalCallbackResult`] has
+/// no disable variant, so this path never returns the cached
+/// `sys.monitoring.DISABLE` sentinel. Errors still follow the recorder policy.
+fn handle_nonlocal_callback_result(
+    py: Python<'_>,
+    guard: &mut Option<Global>,
+    result: NonLocalCallbackResult,
+) -> PyResult<Py<PyAny>> {
+    match result {
+        Ok(NonLocalCallbackOutcome::Continue) => Ok(py.None()),
         Err(err) => handle_callback_error(py, guard, err),
     }
 }
@@ -389,7 +407,7 @@ pub(super) fn callback_py_throw(
             "callback_py_throw",
             |tracer, wrapper| tracer.on_py_throw(py, wrapper, instruction_offset, &exception),
         );
-        handle_callback_result(py, &mut guard, result)
+        handle_nonlocal_callback_result(py, &mut guard, result)
     })
 }
 
@@ -412,7 +430,7 @@ pub(super) fn callback_py_unwind(
             "callback_py_unwind",
             |tracer, wrapper| tracer.on_py_unwind(py, wrapper, instruction_offset, &exception),
         );
-        handle_callback_result(py, &mut guard, result)
+        handle_nonlocal_callback_result(py, &mut guard, result)
     })
 }
 
@@ -435,7 +453,7 @@ pub(super) fn callback_raise(
             "callback_raise",
             |tracer, wrapper| tracer.on_raise(py, wrapper, instruction_offset, &exception),
         );
-        handle_callback_result(py, &mut guard, result)
+        handle_nonlocal_callback_result(py, &mut guard, result)
     })
 }
 
@@ -458,7 +476,7 @@ pub(super) fn callback_reraise(
             "callback_reraise",
             |tracer, wrapper| tracer.on_reraise(py, wrapper, instruction_offset, &exception),
         );
-        handle_callback_result(py, &mut guard, result)
+        handle_nonlocal_callback_result(py, &mut guard, result)
     })
 }
 
@@ -483,7 +501,7 @@ pub(super) fn callback_exception_handled(
                 tracer.on_exception_handled(py, wrapper, instruction_offset, &exception)
             },
         );
-        handle_callback_result(py, &mut guard, result)
+        handle_nonlocal_callback_result(py, &mut guard, result)
     })
 }
 
@@ -523,7 +541,7 @@ pub(super) fn callback_c_return(
             "callback_c_return",
             |tracer, wrapper| tracer.on_c_return(py, wrapper, offset, &callable, arg0.as_ref()),
         );
-        handle_callback_result(py, &mut guard, result)
+        handle_nonlocal_callback_result(py, &mut guard, result)
     })
 }
 
@@ -547,7 +565,7 @@ pub(super) fn callback_c_raise(
             "callback_c_raise",
             |tracer, wrapper| tracer.on_c_raise(py, wrapper, offset, &callable, arg0.as_ref()),
         );
-        handle_callback_result(py, &mut guard, result)
+        handle_nonlocal_callback_result(py, &mut guard, result)
     })
 }
 

@@ -81,18 +81,88 @@ pub struct EventSet(pub i32);
 /// Convenience constant representing an empty event mask.
 pub const NO_EVENTS: EventSet = EventSet(0);
 
-/// Outcome returned by tracer callbacks to control CPython monitoring.
+/// Outcome a *local* `sys.monitoring` callback may return.
+///
+/// Local events can be turned off for one code location by returning
+/// [`DisableLocation`](CallbackOutcome::DisableLocation), which the dispatch
+/// layer turns into the cached `sys.monitoring.DISABLE` sentinel. The local
+/// events on CPython 3.12 and 3.13 — the versions this crate supports — are
+/// `PY_START`, `PY_RESUME`, `PY_RETURN`, `PY_YIELD`, `CALL`, `LINE`,
+/// `INSTRUCTION`, `JUMP`, `BRANCH`, and `STOP_ITERATION`.
+///
+/// `STOP_ITERATION` is local, but this crate does not register a callback for
+/// it. The non-local events (`RAISE`, `RERAISE`, `EXCEPTION_HANDLED`,
+/// `PY_UNWIND`, `PY_THROW`, `C_RAISE`, `C_RETURN`) use
+/// [`NonLocalCallbackResult`] instead: the interpreter raises `ValueError`
+/// (`Cannot disable {event} events. Callback removed.`) when their callbacks
+/// return `DISABLE`.
+///
+/// That split is the same in both supported interpreters. In 3.12,
+/// `PY_MONITORING_IS_INSTRUMENTED_EVENT` is `(ev) < _PY_MONITORING_LOCAL_EVENTS`
+/// and only the ten local events qualify; `RAISE` through `RERAISE` are the
+/// "other" events and `C_RETURN` / `C_RAISE` are ancillary. 3.13 keeps the
+/// same counts (`_PY_MONITORING_LOCAL_EVENTS == 10`,
+/// `_PY_MONITORING_UNGROUPED_EVENTS == 15`, `_PY_MONITORING_EVENTS == 17`) and
+/// the same rule. `RERAISE` is missing from the 3.12/3.13 "other events" prose
+/// list, but its event id is still outside the local range, so `DISABLE` is
+/// rejected for it too.
+///
+/// <https://docs.python.org/3.12/library/sys.monitoring.html>
+/// <https://docs.python.org/3.13/library/sys.monitoring.html>
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallbackOutcome {
     /// Continue receiving events for the current location.
     Continue,
     /// Disable future events for the current location by returning
     /// `sys.monitoring.DISABLE`.
+    ///
+    /// Legal only for local events. Non-local callbacks return
+    /// [`NonLocalCallbackOutcome`], which has no such variant.
     DisableLocation,
 }
 
-/// Result type shared by tracer callbacks.
+/// Result of a local-event callback: a Python error, or a
+/// [`CallbackOutcome`] that may request a per-location disable.
 pub type CallbackResult = PyResult<CallbackOutcome>;
+
+/// Success value of a non-local `sys.monitoring` callback.
+///
+/// The only variant is [`Continue`](NonLocalCallbackOutcome::Continue). There
+/// is no disable variant, so `RAISE`, `RERAISE`, `EXCEPTION_HANDLED`,
+/// `PY_UNWIND`, `PY_THROW`, `C_RAISE`, and `C_RETURN` cannot ask CPython to
+/// suppress the location. Errors still travel through
+/// [`NonLocalCallbackResult`].
+///
+/// ```compile_fail
+/// use codetracer_python_recorder::{CallbackOutcome, NonLocalCallbackResult};
+///
+/// fn rejected() -> NonLocalCallbackResult {
+///     Ok(CallbackOutcome::DisableLocation)
+/// }
+/// ```
+///
+/// Its continue-only twin compiles, so the example above fails on the
+/// disable variant alone:
+///
+/// ```
+/// use codetracer_python_recorder::{NonLocalCallbackOutcome, NonLocalCallbackResult};
+///
+/// fn accepted() -> NonLocalCallbackResult {
+///     Ok(NonLocalCallbackOutcome::Continue)
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NonLocalCallbackOutcome {
+    /// Keep receiving this event.
+    Continue,
+}
+
+/// Result of a non-local-event callback.
+///
+/// `Ok(NonLocalCallbackOutcome::Continue)` tells the interpreter to keep
+/// monitoring. `Err` propagates so the recorder error policy can abort or
+/// detach. The type cannot represent `sys.monitoring.DISABLE`.
+pub type NonLocalCallbackResult = PyResult<NonLocalCallbackOutcome>;
 
 static MONITORING_EVENTS: OnceLock<MonitoringEvents> = OnceLock::new();
 

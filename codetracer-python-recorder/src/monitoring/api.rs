@@ -7,7 +7,10 @@ use codetracer_trace_writer_nim::SpanRecord;
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
 
-use super::{CallbackOutcome, CallbackResult, EventSet, MonitoringEvents, NO_EVENTS};
+use super::{
+    CallbackOutcome, CallbackResult, EventSet, MonitoringEvents, NonLocalCallbackOutcome,
+    NonLocalCallbackResult, NO_EVENTS,
+};
 
 /// One correlation-marker declaration, on its way to the shared writer library.
 ///
@@ -57,9 +60,18 @@ pub struct CorrelationMarker<'a> {
 /// implementations allow implementers to only handle the events they care
 /// about.
 ///
-/// Every callback returns a `CallbackResult` so implementations can propagate
-/// Python exceptions or request that CPython disables future events for a
-/// location by yielding the `CallbackOutcome::DisableLocation` sentinel.
+/// Local-event callbacks (`on_call`, `on_line`, `on_instruction`, `on_jump`,
+/// `on_branch`, `on_py_start`, `on_py_resume`, `on_py_return`, `on_py_yield`)
+/// return [`CallbackResult`]. They may propagate a Python exception or yield
+/// [`CallbackOutcome::DisableLocation`], which CPython honours by suppressing
+/// that event at the current location.
+///
+/// Non-local callbacks (`on_py_throw`, `on_py_unwind`, `on_raise`,
+/// `on_reraise`, `on_exception_handled`, `on_c_return`, `on_c_raise`) return
+/// [`NonLocalCallbackResult`]. Errors still propagate, but the success type
+/// has no disable variant: returning `sys.monitoring.DISABLE` from those
+/// events is a `ValueError` on CPython 3.12 and 3.13. The classification is
+/// documented on [`CallbackOutcome`].
 pub trait Tracer: Send + Any {
     /// Downcast support for implementations that need to be accessed
     /// behind a `Box<dyn Tracer>` (e.g., for flushing/finishing).
@@ -89,6 +101,33 @@ pub trait Tracer: Send + Any {
     }
 
     /// Called on line execution.
+    ///
+    /// `LINE` is a local event, so a callback may return
+    /// [`CallbackOutcome::DisableLocation`]. CPython then suppresses further
+    /// `LINE` events at that code location. The matching runtime test is
+    /// `local_line_event_can_be_disabled`.
+    ///
+    /// ```
+    /// use codetracer_python_recorder::{
+    ///     CallbackOutcome, CallbackResult, CodeObjectWrapper, Tracer,
+    /// };
+    /// use pyo3::prelude::*;
+    ///
+    /// struct DisableLine;
+    ///
+    /// impl Tracer for DisableLine {
+    ///     fn on_line(
+    ///         &mut self,
+    ///         _py: Python<'_>,
+    ///         _code: &CodeObjectWrapper,
+    ///         _lineno: u32,
+    ///     ) -> CallbackResult {
+    ///         Ok(CallbackOutcome::DisableLocation)
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
     fn on_line(
         &mut self,
         _py: Python<'_>,
@@ -202,61 +241,132 @@ pub trait Tracer: Send + Any {
     }
 
     /// Called when a Python function is resumed by throw().
+    ///
+    /// `PY_THROW` is not a local event, so the result cannot request a disable.
     fn on_py_throw(
         &mut self,
         _py: Python<'_>,
         _code: &CodeObjectWrapper,
         _offset: i32,
         _exception: &Bound<'_, PyAny>,
-    ) -> CallbackResult {
-        Ok(CallbackOutcome::Continue)
+    ) -> NonLocalCallbackResult {
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 
     /// Called when exiting a Python function during exception unwinding.
+    ///
+    /// `PY_UNWIND` is not a local event, so the result cannot request a disable.
     fn on_py_unwind(
         &mut self,
         _py: Python<'_>,
         _code: &CodeObjectWrapper,
         _offset: i32,
         _exception: &Bound<'_, PyAny>,
-    ) -> CallbackResult {
-        Ok(CallbackOutcome::Continue)
+    ) -> NonLocalCallbackResult {
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 
     /// Called when an exception is raised (excluding STOP_ITERATION).
+    ///
+    /// `RAISE` is not a local event. Returning
+    /// [`CallbackOutcome::DisableLocation`] from this callback must not
+    /// type-check: CPython 3.12 and 3.13 raise `ValueError` (`Cannot disable
+    /// RAISE events`) when a monitoring callback returns
+    /// `sys.monitoring.DISABLE` for a non-local event. See
+    /// <https://docs.python.org/3/library/sys.monitoring.html>.
+    ///
+    /// ```compile_fail
+    /// use codetracer_python_recorder::{
+    ///     CallbackOutcome, CallbackResult, CodeObjectWrapper, Tracer,
+    /// };
+    /// use pyo3::prelude::*;
+    ///
+    /// struct DisableRaise;
+    ///
+    /// impl Tracer for DisableRaise {
+    ///     fn on_raise(
+    ///         &mut self,
+    ///         _py: Python<'_>,
+    ///         _code: &CodeObjectWrapper,
+    ///         _offset: i32,
+    ///         _exception: &Bound<'_, PyAny>,
+    ///     ) -> CallbackResult {
+    ///         Ok(CallbackOutcome::DisableLocation)
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
+    ///
+    /// The same impl compiles once it returns the non-local result type, so
+    /// the example above fails on the return type alone and not on an
+    /// unrelated mistake in its imports or signature. (Stable rustdoc does
+    /// not check `compile_fail` error codes, so this twin is the guard.)
+    ///
+    /// ```
+    /// use codetracer_python_recorder::{
+    ///     CodeObjectWrapper, NonLocalCallbackOutcome, NonLocalCallbackResult, Tracer,
+    /// };
+    /// use pyo3::prelude::*;
+    ///
+    /// struct ContinueRaise;
+    ///
+    /// impl Tracer for ContinueRaise {
+    ///     fn on_raise(
+    ///         &mut self,
+    ///         _py: Python<'_>,
+    ///         _code: &CodeObjectWrapper,
+    ///         _offset: i32,
+    ///         _exception: &Bound<'_, PyAny>,
+    ///     ) -> NonLocalCallbackResult {
+    ///         Ok(NonLocalCallbackOutcome::Continue)
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
     fn on_raise(
         &mut self,
         _py: Python<'_>,
         _code: &CodeObjectWrapper,
         _offset: i32,
         _exception: &Bound<'_, PyAny>,
-    ) -> CallbackResult {
-        Ok(CallbackOutcome::Continue)
+    ) -> NonLocalCallbackResult {
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 
     /// Called when an exception is re-raised.
+    ///
+    /// `RERAISE` is not a local event, so the result cannot request a disable.
     fn on_reraise(
         &mut self,
         _py: Python<'_>,
         _code: &CodeObjectWrapper,
         _offset: i32,
         _exception: &Bound<'_, PyAny>,
-    ) -> CallbackResult {
-        Ok(CallbackOutcome::Continue)
+    ) -> NonLocalCallbackResult {
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 
     /// Called when an exception is handled.
+    ///
+    /// `EXCEPTION_HANDLED` is not a local event, so the result cannot request
+    /// a disable.
     fn on_exception_handled(
         &mut self,
         _py: Python<'_>,
         _code: &CodeObjectWrapper,
         _offset: i32,
         _exception: &Bound<'_, PyAny>,
-    ) -> CallbackResult {
-        Ok(CallbackOutcome::Continue)
+    ) -> NonLocalCallbackResult {
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 
     /// Called on return from any non-Python callable.
+    ///
+    /// `C_RETURN` is an ancillary event, not a local one. Returning
+    /// `sys.monitoring.DISABLE` from it is a `ValueError`, so the result
+    /// cannot request a disable.
     fn on_c_return(
         &mut self,
         _py: Python<'_>,
@@ -264,11 +374,15 @@ pub trait Tracer: Send + Any {
         _offset: i32,
         _callable: &Bound<'_, PyAny>,
         _arg0: Option<&Bound<'_, PyAny>>,
-    ) -> CallbackResult {
-        Ok(CallbackOutcome::Continue)
+    ) -> NonLocalCallbackResult {
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 
     /// Called when an exception is raised from any non-Python callable.
+    ///
+    /// `C_RAISE` is an ancillary event, not a local one. Returning
+    /// `sys.monitoring.DISABLE` from it is a `ValueError`, so the result
+    /// cannot request a disable.
     fn on_c_raise(
         &mut self,
         _py: Python<'_>,
@@ -276,8 +390,8 @@ pub trait Tracer: Send + Any {
         _offset: i32,
         _callable: &Bound<'_, PyAny>,
         _arg0: Option<&Bound<'_, PyAny>>,
-    ) -> CallbackResult {
-        Ok(CallbackOutcome::Continue)
+    ) -> NonLocalCallbackResult {
+        Ok(NonLocalCallbackOutcome::Continue)
     }
 
     /// Flush any buffered state to storage. Default is a no-op.
