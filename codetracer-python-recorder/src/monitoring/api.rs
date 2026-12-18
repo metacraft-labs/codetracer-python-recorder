@@ -89,6 +89,33 @@ pub trait Tracer: Send + Any {
     }
 
     /// Called on line execution.
+    ///
+    /// `LINE` is a local event, so a callback may return
+    /// [`CallbackOutcome::DisableLocation`]. CPython then suppresses further
+    /// `LINE` events at that code location. The matching runtime test is
+    /// `local_line_event_can_be_disabled`.
+    ///
+    /// ```
+    /// use codetracer_python_recorder::{
+    ///     CallbackOutcome, CallbackResult, CodeObjectWrapper, Tracer,
+    /// };
+    /// use pyo3::prelude::*;
+    ///
+    /// struct DisableLine;
+    ///
+    /// impl Tracer for DisableLine {
+    ///     fn on_line(
+    ///         &mut self,
+    ///         _py: Python<'_>,
+    ///         _code: &CodeObjectWrapper,
+    ///         _lineno: u32,
+    ///     ) -> CallbackResult {
+    ///         Ok(CallbackOutcome::DisableLocation)
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
     fn on_line(
         &mut self,
         _py: Python<'_>,
@@ -224,6 +251,36 @@ pub trait Tracer: Send + Any {
     }
 
     /// Called when an exception is raised (excluding STOP_ITERATION).
+    ///
+    /// `RAISE` is not a local event. Returning
+    /// [`CallbackOutcome::DisableLocation`] from this callback must not
+    /// type-check: CPython 3.12 and 3.13 raise `ValueError` (`Cannot disable
+    /// RAISE events`) when a monitoring callback returns
+    /// `sys.monitoring.DISABLE` for a non-local event. See
+    /// <https://docs.python.org/3/library/sys.monitoring.html>.
+    ///
+    /// ```compile_fail
+    /// use codetracer_python_recorder::{
+    ///     CallbackOutcome, CallbackResult, CodeObjectWrapper, Tracer,
+    /// };
+    /// use pyo3::prelude::*;
+    ///
+    /// struct DisableRaise;
+    ///
+    /// impl Tracer for DisableRaise {
+    ///     fn on_raise(
+    ///         &mut self,
+    ///         _py: Python<'_>,
+    ///         _code: &CodeObjectWrapper,
+    ///         _offset: i32,
+    ///         _exception: &Bound<'_, PyAny>,
+    ///     ) -> CallbackResult {
+    ///         Ok(CallbackOutcome::DisableLocation)
+    ///     }
+    /// }
+    ///
+    /// fn main() {}
+    /// ```
     fn on_raise(
         &mut self,
         _py: Python<'_>,
