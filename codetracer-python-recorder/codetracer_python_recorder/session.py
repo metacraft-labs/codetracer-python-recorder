@@ -259,7 +259,11 @@ def _extract_filter_segments(
                 raise TypeError(
                     "trace_filter sequence entries must be str or os.PathLike"
                 )
-            segments.extend(_split_filter_spec(os.fspath(item)))
+            item_segments = _split_filter_spec(os.fspath(item))
+            if not item_segments:
+                # An entry that names no file was meant to name one.
+                raise ValueError("trace_filter entries must not be empty")
+            segments.extend(item_segments)
         return segments
 
     raise TypeError("trace_filter must be a path, iterable of paths, or None")

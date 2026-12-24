@@ -123,6 +123,30 @@ def _help_epilog() -> str:
     )
 
 
+_TRACE_FILTER_COLON = "--trace-filter:"
+
+
+def _parse_recorder_options(
+    parser: argparse.ArgumentParser, argv: Sequence[str]
+) -> tuple[argparse.Namespace, list[str]]:
+    """Parse *argv*, accepting ``--trace-filter:PATH`` for ``--trace-filter=PATH``.
+
+    argparse only knows the ``=`` spelling and returns the ``:`` one as an
+    unknown argument. When such an argument is the first unknown one, it stands
+    where recorder options go: before the script, ``--pytest`` or
+    ``--unittest``. It is rewritten in place and *argv* is parsed again, so
+    filters keep their left-to-right order. The same text further on belongs to
+    the script or the test framework and is left alone.
+    """
+    args = list(argv)
+    known, remainder = parser.parse_known_args(args)
+    while remainder and remainder[0].startswith(_TRACE_FILTER_COLON):
+        index = args.index(remainder[0])
+        args[index] = "--trace-filter=" + args[index].removeprefix(_TRACE_FILTER_COLON)
+        known, remainder = parser.parse_known_args(args)
+    return known, remainder
+
+
 def _parse_args(argv: Sequence[str]) -> RecorderCLIConfig:
     parser = argparse.ArgumentParser(
         prog="codetracer-python-recorder",
@@ -164,7 +188,8 @@ def _parse_args(argv: Sequence[str]) -> RecorderCLIConfig:
         "--trace-filter",
         action="append",
         help=(
-            "Path to a trace filter file. Provide multiple times to chain filters; "
+            "Path to a trace filter file, also accepted as --trace-filter:PATH. "
+            "Provide multiple times to chain filters; "
             "specify multiple paths within a single argument using '::' separators. "
             "Filters load after any project default '.codetracer/trace-filter.toml' so "
             "later entries override earlier ones; the CODETRACER_TRACE_FILTER "
@@ -322,10 +347,11 @@ def _parse_args(argv: Sequence[str]) -> RecorderCLIConfig:
 
     # ``parse_known_args`` is intentionally kept so script-mode trailing
     # arguments fall through into ``remainder``; an unknown flag in
-    # script mode is treated as a script argument.  The ``--format``
+    # script mode is treated as a script argument.  With ``--pytest`` or
+    # ``--unittest`` nothing may be left over (see below).  The ``--format``
     # flag is therefore *not* silently swallowed: see
     # ``test_format_flag_rejected`` for the error contract.
-    known, remainder = parser.parse_known_args(argv)
+    known, remainder = _parse_recorder_options(parser, argv)
 
     # Per Recorder-CLI-Conventions.md §4, the recorder is CTFS-only.  We
     # explicitly reject any leftover ``--format`` flag (which used to be
@@ -345,6 +371,14 @@ def _parse_args(argv: Sequence[str]) -> RecorderCLIConfig:
     unittest_args: list[str] | None = None
     script_path: Path | None = None
     script_args: list[str] = []
+
+    # Everything after --pytest/--unittest is in ``known``, so what is left
+    # over stood before it, where only recorder options belong.
+    if remainder and (known.pytest is not None or known.unittest is not None):
+        framework = "--pytest" if known.pytest is not None else "--unittest"
+        parser.error(
+            f"unrecognized arguments before {framework}: {' '.join(remainder)}"
+        )
 
     if known.pytest is not None:
         # Pytest mode - all args after --pytest go to pytest

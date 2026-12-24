@@ -38,7 +38,7 @@ from typing import Any
 
 import pytest
 
-from .support.ctfs import ct_print_meta, find_ct_file
+from .support.ctfs import ct_print_full, ct_print_meta, find_ct_file
 from .support.recorder_env import with_recorder_on_path
 
 
@@ -599,3 +599,81 @@ def test_with_helper():
             # Verify some scopes were skipped (indicating filter worked)
             scopes_skipped = filter_stats.get("scopes_skipped", 0)
             assert scopes_skipped > 0, "Expected some scopes to be skipped by filter"
+
+
+class TestTraceFilterBeforeFramework:
+    """A ``--trace-filter`` given before --pytest/--unittest is applied, or refused."""
+
+    # The marker is assembled at run time, so it can only come from a recorded value.
+    PROGRAM = """
+import unittest
+
+def describe(label):
+    return len(label)
+
+class TestDescribe(unittest.TestCase):
+    def test_describe(self):
+        assert describe("-".join(["marker", "value"])) == 12
+"""
+    FILTER = """
+[meta]
+name = "values"
+version = 1
+
+[scope]
+default_exec = "trace"
+default_value_action = "allow"
+
+[[scope.rules]]
+selector = "pkg:glob:*"
+value_default = "redact"
+"""
+
+    def _record(
+        self, tmp_path: Path, framework: str, options: list[str]
+    ) -> tuple[subprocess.CompletedProcess[str], Path]:
+        _write_test_file(tmp_path / "test_sample.py", self.PROGRAM)
+        target = "test_sample.py" if framework == "--pytest" else "test_sample"
+        trace_dir = tmp_path / "trace"
+        result = _run_cli(
+            ["--out-dir", str(trace_dir), *options, framework, target],
+            cwd=tmp_path,
+            env=_prepare_env(),
+            check=False,
+        )
+        return result, trace_dir
+
+    @pytest.mark.parametrize("framework", ["--pytest", "--unittest"])
+    def test_without_a_filter_the_value_is_recorded(self, tmp_path: Path, framework: str) -> None:
+        """Control: the marker is visible when nothing filters it."""
+        result, trace_dir = self._record(tmp_path, framework, [])
+        assert result.returncode == 0, result.stderr
+        assert "marker-value" in json.dumps(ct_print_full(find_ct_file(trace_dir)))
+
+    @pytest.mark.parametrize("framework", ["--pytest", "--unittest"])
+    @pytest.mark.parametrize("spelling", ["--trace-filter:{}", "--trace-filter={}"])
+    def test_filter_is_applied(self, tmp_path: Path, framework: str, spelling: str) -> None:
+        path = tmp_path / "values.toml"
+        _write_test_file(path, self.FILTER)
+
+        result, trace_dir = self._record(tmp_path, framework, [spelling.format(path)])
+
+        assert result.returncode == 0, result.stderr
+        container = find_ct_file(trace_dir)
+        assert str(path.resolve()) in _filter_paths(ct_print_meta(container)["metadata"])
+        assert "marker-value" not in json.dumps(ct_print_full(container))
+
+    @pytest.mark.parametrize("framework", ["--pytest", "--unittest"])
+    @pytest.mark.parametrize("content", [None, "not toml ["])
+    def test_unusable_filter_stops_the_recording(
+        self, tmp_path: Path, framework: str, content: str | None
+    ) -> None:
+        path = tmp_path / "values.toml"
+        if content is not None:
+            _write_test_file(path, content)
+
+        result, trace_dir = self._record(tmp_path, framework, [f"--trace-filter:{path}"])
+
+        assert result.returncode != 0
+        assert "values.toml" in result.stderr
+        assert not list(trace_dir.glob("*.ct"))

@@ -1,5 +1,8 @@
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use recorder_errors::{enverr, usage, ErrorCode};
 
 use crate::errors::Result;
 use crate::trace_filter::config::TraceFilterConfig;
@@ -77,12 +80,32 @@ fn discover_default_trace_filter(program: &str) -> Result<Option<PathBuf>> {
     let mut current: Option<&Path> = Some(start_dir.as_path());
     while let Some(dir) = current {
         let candidate = dir.join(TRACE_FILTER_DIR).join(TRACE_FILTER_FILE);
-        if matches!(std::fs::metadata(&candidate), Ok(metadata) if metadata.is_file()) {
-            return Ok(Some(candidate));
+        match std::fs::metadata(&candidate) {
+            Ok(metadata) if metadata.is_file() => return Ok(Some(candidate)),
+            Ok(_) => {
+                return Err(usage!(ErrorCode::Io, "project trace filter is not a file")
+                    .with_context("path", candidate.display().to_string()));
+            }
+            Err(err) if is_absent(&candidate, &err) => {}
+            Err(err) => {
+                return Err(
+                    enverr!(ErrorCode::Io, "failed to read project trace filter")
+                        .with_context("path", candidate.display().to_string())
+                        .with_context("io", err.to_string()),
+                );
+            }
         }
         current = dir.parent();
     }
     Ok(None)
+}
+
+/// Whether `err`, from reading the metadata of `candidate`, means that there is
+/// no such file. A symbolic link whose target is missing is a file that cannot
+/// be read, not an absent one.
+fn is_absent(candidate: &Path, err: &std::io::Error) -> bool {
+    matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+        && std::fs::symlink_metadata(candidate).is_err()
 }
 
 #[cfg(test)]
@@ -158,6 +181,51 @@ pub mod tests {
         let found =
             discover_default_trace_filter(script.to_str().expect("utf8")).expect("discover");
         assert!(found.is_some());
+    }
+
+    #[test]
+    fn discover_filter_refuses_a_directory_in_its_place() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        let script = write_app(root);
+        fs::create_dir_all(root.join(TRACE_FILTER_DIR).join(TRACE_FILTER_FILE)).expect("mkdir");
+
+        let err = discover_default_trace_filter(script.to_str().expect("utf8"))
+            .expect_err("a directory is not a filter");
+        assert_eq!(err.code, ErrorCode::Io);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discover_filter_refuses_a_dangling_link() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        let script = write_app(root);
+        fs::create_dir_all(root.join(TRACE_FILTER_DIR)).expect("mkdir");
+        std::os::unix::fs::symlink(
+            root.join("missing.toml"),
+            root.join(TRACE_FILTER_DIR).join(TRACE_FILTER_FILE),
+        )
+        .expect("symlink");
+
+        let err = discover_default_trace_filter(script.to_str().expect("utf8"))
+            .expect_err("a dangling link is not an absent filter");
+        assert_eq!(err.code, ErrorCode::Io);
+    }
+
+    #[test]
+    fn discover_filter_walks_past_a_file_named_like_the_directory() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        let filter = write_default_filter(root);
+        let nested = root.join("nested");
+        fs::create_dir_all(&nested).expect("mkdir");
+        fs::write(nested.join(TRACE_FILTER_DIR), "").expect("write");
+        let script = write_app(&nested);
+
+        let found =
+            discover_default_trace_filter(script.to_str().expect("utf8")).expect("discover");
+        assert_eq!(found, Some(filter));
     }
 
     #[test]

@@ -197,3 +197,11 @@ def test_normalize_trace_filter_rejects_missing_file(tmp_path: Path) -> None:
     missing = tmp_path / "filters" / "absent.toml"
     with pytest.raises(FileNotFoundError):
         session._normalize_trace_filter(str(missing))
+
+
+@pytest.mark.parametrize("empty", ["", "  ", "::"])
+def test_normalize_trace_filter_rejects_empty_entry(tmp_path: Path, empty: str) -> None:
+    present = tmp_path / "filter.toml"
+    present.write_text("# filter\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        session._normalize_trace_filter([str(present), empty])

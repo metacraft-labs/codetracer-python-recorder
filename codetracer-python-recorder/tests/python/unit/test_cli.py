@@ -254,3 +254,57 @@ def test_parse_args_disables_module_name_from_globals(tmp_path: Path) -> None:
     assert config.policy_overrides == {
         "module_name_from_globals": False,
     }
+
+
+@pytest.mark.parametrize("framework", ["--pytest", "--unittest"])
+def test_parse_args_accepts_colon_trace_filter_before_framework(framework: str) -> None:
+    config = _parse_args(
+        [
+            "--trace-filter:a.toml",
+            "--trace-filter",
+            "b.toml",
+            "--trace-filter:c.toml::d.toml",
+            framework,
+            "tests/x",
+        ]
+    )
+
+    # Later filters override earlier ones, so the order is part of the contract.
+    assert config.trace_filter == ("a.toml", "b.toml", "c.toml::d.toml")
+    assert (config.pytest_args or config.unittest_args) == ["tests/x"]
+
+
+def test_parse_args_accepts_colon_trace_filter_before_script(tmp_path: Path) -> None:
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    config = _parse_args(["--trace-filter:C:\\filters\\a b.toml", str(script), "arg"])
+
+    assert config.trace_filter == ("C:\\filters\\a b.toml",)
+    assert config.script == script.resolve()
+    assert config.script_args == ["arg"]
+
+
+def test_parse_args_leaves_colon_trace_filter_after_target(tmp_path: Path) -> None:
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    config = _parse_args([str(script), "--trace-filter:mine"])
+    assert config.trace_filter == ()
+    assert config.script_args == ["--trace-filter:mine"]
+
+    config = _parse_args(["--pytest", "tests/x", "--trace-filter:mine"])
+    assert config.trace_filter == ()
+    assert config.pytest_args == ["tests/x", "--trace-filter:mine"]
+
+
+@pytest.mark.parametrize("framework", ["--pytest", "--unittest"])
+@pytest.mark.parametrize("stray", ["--trace-filters=a.toml", "--tracefilter:a.toml", "a.toml"])
+def test_parse_args_refuses_unknown_arguments_before_framework(
+    framework: str, stray: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        _parse_args([stray, framework, "tests/x"])
+
+    assert excinfo.value.code == 2
+    assert stray in capsys.readouterr().err
