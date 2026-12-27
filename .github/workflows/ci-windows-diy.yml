@@ -34,6 +34,8 @@ jobs:
     # Self-hosted: a pull request runs here only when its branch is in this
     # repository, never from a fork.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
     # Single label, not an array: `runs-on: [a, b]` is an AND over labels (one
     # runner carrying BOTH), not a fallback. eph-win-x64 and eph-win-arm64 are
     # separate pools on separate hosts, so the array matched no runner and the
@@ -42,14 +44,6 @@ jobs:
     runs-on: [self-hosted, windows, x64]
     steps:
       - uses: actions/checkout@v4
-
-      - name: Mint installation token for workspace manifests
-        id: ci_token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
 
       - name: Setup dev env (windows-diy flavor)
         # Clones the siblings in .github/sibling-repos
@@ -61,7 +55,9 @@ jobs:
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
         with:
           env-flavor: windows-diy
-          gh-token: ${{ steps.ci_token.outputs.token }}
+          # The job's own token, which can only read: every repository the job
+          # reads is public.
+          gh-token: ${{ github.token }}
 
       - name: just build
         run: dev-exec just build

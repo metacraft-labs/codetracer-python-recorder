@@ -114,12 +114,16 @@ concurrency:
 jobs:
   e2e:
     name: python
+    # Self-hosted: a pull request runs here only when its branch is in this
+    # repository, never from a fork.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     uses: metacraft-labs/codetracer/.github/workflows/launcher-recorder-e2e.yml@dev
     with:
       edge: codetracer-python-recorder@${{ github.sha }} -> launcher
       recorder-repo: codetracer-python-recorder
       recorder-lang: python
-    # `inherit` rather than a named list: the CI Token Provider App ID is held
-    # as a repository SECRET here and as a repository VARIABLE elsewhere in the
-    # org, and the reusable workflow accepts either.
-    secrets: inherit
+    # Named, not `inherit`: the App that reads codetracer-launcher and
+    # codetracer's private inputs, and no other secret of this repository.
+    secrets:
+      CI_TOKEN_PROVIDER_APP_ID: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+      CI_TOKEN_PROVIDER_PRIVATE_KEY: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}

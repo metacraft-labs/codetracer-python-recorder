@@ -34,7 +34,7 @@ name: launcher-integration
 #
 # Uses the org-wide metacraft-labs-ci-token-provider GitHub App
 # (CI_TOKEN_PROVIDER_APP_ID + CI_TOKEN_PROVIDER_PRIVATE_KEY) to mint
-# a short-lived token for cloning the (private during pre-launch)
+# a short-lived token that can only read the (private during pre-launch)
 # codetracer-launcher repo. Both secrets are org-level with ALL-repo
 # access, so this workflow needs no per-repo bootstrap.
 
@@ -57,6 +57,8 @@ jobs:
     # Self-hosted: a pull request runs here only when its branch is in this
     # repository, never from a fork.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
     # Self-hosted per policy. Toolchains come from nixpkgs on the NixOS
     # runner instead of setup-nim / apt / setup-python: the launcher's
     # build.sh cross-compiles with `zig cc`, and the wheel build/smoke run
@@ -66,11 +68,15 @@ jobs:
     steps:
       - name: Generate CI token
         id: app-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
           private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
           owner: metacraft-labs
+          # The one private repository this job reads.
+          repositories: |
+            codetracer-launcher
+          permission-contents: read
 
       - uses: actions/checkout@v4
 
