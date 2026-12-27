@@ -54,6 +54,9 @@ concurrency:
 
 jobs:
   pypi-bundling:
+    # Self-hosted: a pull request runs here only when its branch is in this
+    # repository, never from a fork.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # Self-hosted per policy. Toolchains come from nixpkgs on the NixOS
     # runner instead of setup-nim / apt / setup-python: the launcher's
     # build.sh cross-compiles with `zig cc`, and the wheel build/smoke run

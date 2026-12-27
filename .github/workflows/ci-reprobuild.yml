@@ -50,6 +50,9 @@ jobs:
           - os: windows
             arch: arm64
             runner: [self-hosted, windows, arm64]
+    # Self-hosted: a pull request runs here only when its branch is in this
+    # repository, never from a fork.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4

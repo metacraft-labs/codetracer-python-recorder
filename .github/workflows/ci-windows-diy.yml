@@ -31,6 +31,9 @@ concurrency:
 jobs:
   windows-diy:
     name: Windows DIY — just build/test
+    # Self-hosted: a pull request runs here only when its branch is in this
+    # repository, never from a fork.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     # Single label, not an array: `runs-on: [a, b]` is an AND over labels (one
     # runner carrying BOTH), not a fallback. eph-win-x64 and eph-win-arm64 are
     # separate pools on separate hosts, so the array matched no runner and the

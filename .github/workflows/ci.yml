@@ -21,6 +21,9 @@ concurrency:
 jobs:
   nix-tests:
     name: Testing on Python ${{matrix.python-version}}
+    # Self-hosted: a pull request runs here only when its branch is in this
+    # repository, never from a fork.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64]
     strategy:
       matrix:
@@ -90,6 +93,9 @@ jobs:
   coverage:
     name: Coverage (Python 3.12)
     needs: nix-tests
+    # Self-hosted: a pull request runs here only when its branch is in this
+    # repository, never from a fork.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64]
     continue-on-error: true
     permissions:
@@ -202,6 +208,9 @@ jobs:
 
   nix-build:
     name: Verify nix flake packages build
+    # Self-hosted: a pull request runs here only when its branch is in this
+    # repository, never from a fork.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64]
     steps:
       - uses: actions/checkout@v4
