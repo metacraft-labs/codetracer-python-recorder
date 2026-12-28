@@ -13,10 +13,12 @@ path and live in ``cli.py``.
 """
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 from typing import Iterable
 
+from .exec_guard import ExecGuard, warn_ended_early
 from .formats import DEFAULT_FORMAT
 
 ENV_TRACE_PATH = "CODETRACER_TRACE"
@@ -57,7 +59,24 @@ def auto_start_from_env() -> None:
         "codetracer auto-start triggered",
         extra={"trace_path": path, "format": DEFAULT_FORMAT, "trace_filter": filter_spec},
     )
-    session.start(path, format=DEFAULT_FORMAT, trace_filter=filter_spec)
+    started = session.start(path, format=DEFAULT_FORMAT, trace_filter=filter_spec)
+
+    def finish_before_exec() -> bool:
+        if session._active_session is not started:
+            return False  # stopped, or replaced by a session of the program's own
+        try:
+            started.flush()
+        finally:
+            started.stop()
+        return True
+
+    owner = os.getpid()
+    guard = ExecGuard(finish_before_exec)
+
+    @atexit.register
+    def warn_if_the_program_went_on() -> None:
+        if guard.ended_early and os.getpid() == owner:
+            warn_ended_early()
 
 
 __all__: Iterable[str] = (
