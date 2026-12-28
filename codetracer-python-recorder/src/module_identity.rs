@@ -85,7 +85,7 @@ pub fn module_name_from_packages(path: &Path) -> Option<String> {
     // segment of one, the file has no name here: falling back to the
     // packages alone would give it its package's name, and filter rules
     // written for that package would then apply to it. A scope with no
-    // name fails closed in the filter crate (SEC-749).
+    // name fails closed in the filter crate.
     match path.file_stem().and_then(|s| s.to_str()) {
         Some("__init__") => {}
         Some(stem) if is_module_segment(stem) => segments.push(stem.to_string()),
@@ -99,9 +99,9 @@ pub fn module_name_from_packages(path: &Path) -> Option<String> {
     }
 }
 
-// Whether a name is a dotted module name. SEC-749: this is the shared
-// filter crate's rule, re-exported, so the recorder and the filter engine
-// name a file the same way on every path. A segment may start with a digit:
+// Whether a name is a dotted module name. This is the shared filter crate's
+// rule, re-exported, so the recorder and the filter engine name a file the
+// same way on every path. A segment may start with a digit:
 // CPython imports such modules (`importlib.import_module` takes any
 // `sys.modules` key; https://docs.python.org/3/library/importlib.html#importlib.import_module),
 // and Django migrations (`app/migrations/0001_initial.py`) and Alembic
@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn is_valid_module_name_accepts_segments_starting_with_a_digit() {
-        // SEC-749: CPython imports `myapp.migrations.0001_initial`
+        // CPython imports `myapp.migrations.0001_initial`
         // (`importlib.import_module`), so a digit-leading segment is part of
         // a real module name. The validator is the filter crate's, so the
         // recorder and the filter engine agree.
@@ -346,7 +346,7 @@ mod tests {
     #[test]
     fn module_name_from_packages_never_names_a_module_after_its_package() {
         // A file whose own name cannot be one segment of a module name gets
-        // no name, never its package's (SEC-749).
+        // no name, never its package's.
         let tmp = tempdir().expect("tempdir");
         let migrations = migrations_package(tmp.path());
         for name in ["0001-initial.py", "public.api.py"] {

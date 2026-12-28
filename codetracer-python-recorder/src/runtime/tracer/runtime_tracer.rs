@@ -1803,8 +1803,8 @@ dropper()
     }
 
     /// A user filter whose `[scope]` default is `allow` does not relax the
-    /// builtin filter's redaction of a sensitive name (SEC-824): `secret` is
-    /// recorded redacted, while `public` is recorded verbatim.
+    /// builtin filter's redaction of a sensitive name: `secret` is recorded
+    /// redacted, while `public` is recorded verbatim.
     #[test]
     fn user_allow_default_keeps_builtin_redaction() {
         Python::with_gil(|py| {

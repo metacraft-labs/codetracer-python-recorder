@@ -607,7 +607,7 @@ mod tests {
         })
     }
 
-    /// SEC-749: a file that gets no module from its path, resolved with no
+    /// A file that gets no module from its path, resolved with no
     /// `__name__` hint, is named by the package walk. A digit-leading
     /// module (`myapp/migrations/0001_initial.py`, a Django migration) must
     /// get its own dotted name, so a `pkg:` redaction rule written for it
@@ -646,7 +646,7 @@ mod tests {
 
             let module = load_module(
                 py,
-                "sec749_migration",
+                "digit_leading_migration",
                 file_path.to_str().expect("utf-8 path"),
                 source,
             )?;
@@ -674,7 +674,7 @@ mod tests {
         })
     }
 
-    /// SEC-749: a file whose own name cannot be part of a module name
+    /// A file whose own name cannot be part of a module name
     /// (`myapp/migrations/0001-initial.py`) gets no module name, never its
     /// package's. Its package's value rules then still apply to it, failing
     /// closed in the filter crate, and no `pkg:` rule decides its execution.
@@ -712,7 +712,7 @@ mod tests {
 
             let module = load_module(
                 py,
-                "sec749_unnamed_migration",
+                "unnamed_migration",
                 file_path.to_str().expect("utf-8 path"),
                 source,
             )?;
