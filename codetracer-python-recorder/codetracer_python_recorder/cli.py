@@ -5,6 +5,7 @@ The CLI is CTFS-only per ``codetracer-specs/Recorder-CLI-Conventions.md``
 variable. Use ``ct print`` (shipped with ``codetracer-trace-format-nim``)
 to convert recorded CTFS traces to JSON or other human-readable forms.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -167,6 +168,170 @@ def _recorder_side_unknown_args(known: argparse.Namespace, remainder: Sequence[s
             break
         recorder_side.append(arg)
     return recorder_side
+
+
+def _following_value_count(action: argparse.Action) -> int | None:
+    """How many later tokens *action* consumes, taken from the parser action.
+
+    ``None`` means ``nargs=REMAINDER``: the option owns the rest of the
+    command line.  ``0`` is a flag.  argparse uses ``nargs=None`` for the
+    default single value of a store or append option.
+    """
+    nargs = action.nargs
+    if nargs == argparse.REMAINDER:
+        return None
+    if nargs is None:
+        return 1
+    if nargs == 0:
+        return 0
+    if isinstance(nargs, int):
+        return nargs
+    # This CLI does not register optional or variadic recorder options.
+    # Treat any other documented nargs as consuming one following token so a
+    # future flag cannot silently swallow the script path.
+    return 1
+
+
+def _option_actions_by_string(
+    parser: argparse.ArgumentParser,
+) -> dict[str, argparse.Action]:
+    """Map every registered option spelling to its argparse action."""
+    mapping: dict[str, argparse.Action] = {}
+    for action in parser._actions:
+        for option_string in action.option_strings:
+            mapping[option_string] = action
+    return mapping
+
+
+def _match_recorder_option(
+    option_map: dict[str, argparse.Action], token: str
+) -> tuple[argparse.Action, bool] | None:
+    """Return the recorder action for *token* and whether its value is attached.
+
+    Spellings come from the parser: exact names, ``--long=value``,
+    ``-oVALUE``, and clusters of short flags such as ``-Vo``.  ``None``
+    means *token* is not a recorder option.
+    """
+    if token in option_map:
+        return option_map[token], False
+    if token.startswith("--") and "=" in token:
+        action = option_map.get(token.split("=", 1)[0])
+        if action is not None:
+            return action, True
+        return None
+    if len(token) > 2 and token.startswith("-") and not token.startswith("--"):
+        return _match_short_cluster(option_map, token)
+    return None
+
+
+def _match_short_cluster(
+    option_map: dict[str, argparse.Action], token: str
+) -> tuple[argparse.Action, bool] | None:
+    """Match ``-oVALUE`` and clustered short flags such as ``-Vo``.
+
+    The returned flag is true when the value is already inside *token*.
+    When a cluster ends on a value-taking short option, the value is the
+    next argv token, matching argparse (``-Vo app.py`` binds ``app.py``
+    to ``-o``).
+    """
+    first = option_map.get(token[:2])
+    if first is None:
+        return None
+    index = 1
+    last = first
+    attached = False
+    while index < len(token):
+        action = option_map.get(f"-{token[index]}")
+        if action is None:
+            return first, attached
+        last = action
+        needed = _following_value_count(action)
+        if needed in (0, None):
+            index += 1
+            attached = False
+            continue
+        attached = index + 1 < len(token)
+        break
+    if _following_value_count(last) in (0, None):
+        return last, False
+    return last, attached
+
+
+def _token_can_be_option_value(token: str) -> bool:
+    """True when argparse would accept *token* as an option's value.
+
+    argparse classifies ``--`` and option-like tokens as non-values, so
+    ``--out-dir -- app.py`` still fails with "expected one argument".
+    Negative numbers and a lone ``-`` remain values.
+    """
+    if token == "-" or token == "--":
+        return token == "-"
+    if not token.startswith("-"):
+        return True
+    body = token[1:]
+    if body[:1].isdigit():
+        # ``-3`` / ``-3.0`` are positionals unless a parser registers such
+        # an option; this CLI does not.
+        digits = body.replace(".", "", 1)
+        return digits.isdigit()
+    return False
+
+
+def _split_argv_at_script(
+    parser: argparse.ArgumentParser, argv: Sequence[str]
+) -> tuple[list[str], list[str] | None]:
+    """Split *argv* into recorder options and the program tail.
+
+    Recorder options end at the first token that is not a recorder option
+    and not the value of one: the script path, an unknown option, or
+    ``--``.  Everything from that token onward is returned unchanged.
+
+    A ``nargs=REMAINDER`` option (``--pytest`` / ``--unittest``) seen on
+    the recorder side keeps today's rule: the whole command line is parsed
+    together, and the second return value is ``None``.
+
+    Option identity and how many values each option takes are read from
+    the parser actions, not from a second hand-written option list.
+    """
+    option_map = _option_actions_by_string(parser)
+    args = list(argv)
+    recorder: list[str] = []
+    index = 0
+    while index < len(args):
+        token = args[index]
+        if token == "--":
+            return recorder, args[index:]
+        # ``--trace-filter:PATH`` is rewritten later; argparse itself
+        # reports it as unknown, so it is recognised here by the same
+        # prefix ``_parse_recorder_options`` already accepts.
+        if token.startswith(_TRACE_FILTER_COLON):
+            recorder.append(token)
+            index += 1
+            continue
+        matched = _match_recorder_option(option_map, token)
+        if matched is None:
+            return recorder, args[index:]
+        action, attached_value = matched
+        needed = _following_value_count(action)
+        if needed is None:
+            return args, None
+        recorder.append(token)
+        index += 1
+        if attached_value or needed == 0:
+            continue
+        consumed = 0
+        while consumed < needed and index < len(args):
+            nxt = args[index]
+            if not _token_can_be_option_value(nxt):
+                break
+            recorder.append(nxt)
+            index += 1
+            consumed += 1
+        if consumed < needed:
+            # Leave the incomplete option for argparse to reject, matching
+            # ``--out-dir`` with no usable value today.
+            return recorder, args[index:]
+    return recorder, []
 
 
 def _parse_recorder_options(
@@ -388,13 +553,16 @@ def _parse_args(argv: Sequence[str]) -> RecorderCLIConfig:
         ),
     )
 
-    # ``parse_known_args`` is intentionally kept so script-mode trailing
-    # arguments fall through into ``remainder``; an unknown flag in
-    # script mode is treated as a script argument.  With ``--pytest`` or
-    # ``--unittest`` nothing may be left over (see below).  The ``--format``
-    # flag is therefore *not* silently swallowed: see
-    # ``test_format_flag_rejected`` for the error contract.
-    known, remainder = _parse_recorder_options(parser, argv)
+    # Recorder options occupy only the prefix before the script path.
+    # ``parse_known_args`` would otherwise claim a later ``-o`` or
+    # ``--version`` as a recorder flag.  ``--pytest`` / ``--unittest``
+    # still parse the whole line, because those flags own the remainder.
+    recorder_argv, program_argv = _split_argv_at_script(parser, argv)
+    if program_argv is None:
+        known, remainder = _parse_recorder_options(parser, argv)
+    else:
+        known, remainder = _parse_recorder_options(parser, recorder_argv)
+        remainder = [*remainder, *program_argv]
 
     # Per Recorder-CLI-Conventions.md §4, the recorder is CTFS-only.  We
     # explicitly reject a leftover ``--format`` flag (which used to be
@@ -417,9 +585,7 @@ def _parse_args(argv: Sequence[str]) -> RecorderCLIConfig:
     # over stood before it, where only recorder options belong.
     if remainder and (known.pytest is not None or known.unittest is not None):
         framework = "--pytest" if known.pytest is not None else "--unittest"
-        parser.error(
-            f"unrecognized arguments before {framework}: {' '.join(remainder)}"
-        )
+        parser.error(f"unrecognized arguments before {framework}: {' '.join(remainder)}")
 
     if known.pytest is not None:
         # Pytest mode - all args after --pytest go to pytest
@@ -435,7 +601,9 @@ def _parse_args(argv: Sequence[str]) -> RecorderCLIConfig:
         # Script mode - parse remaining args as script + script_args
         pending: list[str] = list(remainder)
         if not pending:
-            parser.error("missing script to execute (or use --pytest/--unittest for test frameworks)")
+            parser.error(
+                "missing script to execute (or use --pytest/--unittest for test frameworks)"
+            )
 
         if pending[0] == "--":
             pending.pop(0)
@@ -580,9 +748,7 @@ def _run_pytest(pytest_args: list[str]) -> int:
     try:
         import pytest
     except ImportError:
-        sys.stderr.write(
-            "pytest is not installed. Install it with: pip install pytest\n"
-        )
+        sys.stderr.write("pytest is not installed. Install it with: pip install pytest\n")
         return 1
 
     return pytest.main(pytest_args)
@@ -848,9 +1014,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             except Exception as exc:
                 finished = False
                 sys.stderr.write(f"Failed to stop Codetracer session: {exc}\n")
-        _serialise_metadata(
-            trace_dir, script=config.script, test_framework=test_framework
-        )
+        _serialise_metadata(trace_dir, script=config.script, test_framework=test_framework)
         return finished
 
     def finish_before_exec() -> bool:

@@ -541,6 +541,39 @@ def test_program_receives_format_args_after_double_dash(tmp_path: Path) -> None:
         assert _printed_argv(result) == [str(script.resolve()), *extra]
 
 
+def test_cli_forwards_out_dir_and_version_after_script(tmp_path: Path) -> None:
+    """``-o`` and ``--version`` behind the script belong to the script, not the recorder.
+
+    The recorded program must actually run and print ``sys.argv``.  A stolen
+    ``--version`` would print the recorder version and skip the script; a
+    stolen ``-o result.txt`` would write the trace into ``result.txt``.
+    """
+    script = tmp_path / "program.py"
+    _write_script(script, _PRINT_ARGV)
+    env = _prepare_env()
+    trace_dir = tmp_path / "trace"
+    stolen = tmp_path / "result.txt"
+
+    result = _run_cli(
+        ["--out-dir", str(trace_dir), str(script), "-o", "result.txt", "--version"],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    printed = _printed_argv(result)
+    assert printed == [str(script.resolve()), "-o", "result.txt", "--version"]
+    assert "codetracer-python-recorder" not in result.stdout
+    assert trace_dir.is_dir(), (
+        f"recorder did not write --out-dir {trace_dir}; stderr={result.stderr!r}"
+    )
+    _find_ct_file(trace_dir)
+    assert not stolen.exists(), (
+        f"recorder treated script argument -o result.txt as its output folder: {stolen}"
+    )
+
+
 def test_pytest_receives_format_args(tmp_path: Path) -> None:
     """``--format`` after ``--pytest`` is a pytest argument, not a recorder flag."""
     suite = tmp_path / "suite"
