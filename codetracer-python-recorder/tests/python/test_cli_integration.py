@@ -440,6 +440,188 @@ def test_format_flag_rejected(tmp_path: Path) -> None:
     assert result.returncode != 0
 
 
+_FORMAT_REMOVED = (
+    "the --format flag has been removed: the recorder always writes CTFS. "
+    "Use `ct print` to convert the trace to JSON or text."
+)
+_PRINT_ARGV = "import json, sys\nprint(json.dumps(sys.argv))\n"
+
+
+def _assert_format_rejected(result: subprocess.CompletedProcess[str]) -> None:
+    """Today's usage error: argparse status 2 and the CTFS-only message."""
+    assert result.returncode == 2, result.stderr
+    assert _FORMAT_REMOVED in result.stderr
+
+
+def _printed_argv(result: subprocess.CompletedProcess[str]) -> list[str]:
+    """Return the JSON argv line printed by the recorded program."""
+    for line in result.stdout.splitlines():
+        start = line.find("[")
+        if start == -1:
+            continue
+        try:
+            loaded = json.loads(line[start:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(loaded, list):
+            return loaded
+    raise AssertionError(
+        f"program did not print sys.argv; stdout={result.stdout!r} stderr={result.stderr!r}"
+    )
+
+
+@pytest.mark.parametrize(
+    "recorder_args",
+    [
+        lambda script: ["--format", "json", str(script)],
+        lambda script: ["--format=json", str(script)],
+        lambda script: ["--format", "json", "--", str(script)],
+        lambda script: ["--format=json", "--", str(script)],
+        lambda script: ["--format", "json", "--pytest", str(script)],
+        lambda script: ["--format=json", "--pytest", str(script)],
+        lambda script: ["--format", "json", "--unittest", str(script)],
+        lambda script: ["--format=json", "--unittest", str(script)],
+    ],
+)
+def test_recorder_format_flag_before_target_is_rejected(
+    tmp_path: Path, recorder_args
+) -> None:
+    """`--format` meant for the recorder stays rejected for every target form."""
+    script = tmp_path / "program.py"
+    _write_script(script, _PRINT_ARGV)
+    result = _run_cli(
+        recorder_args(script), cwd=tmp_path, env=_prepare_env(), check=False
+    )
+    _assert_format_rejected(result)
+
+
+def test_program_receives_format_args_after_script(tmp_path: Path) -> None:
+    """A script's own ``--format`` must reach ``sys.argv`` unchanged."""
+    script = tmp_path / "program.py"
+    _write_script(script, _PRINT_ARGV)
+    env = _prepare_env()
+    trace_dir = tmp_path / "trace"
+
+    for extra in (["--format", "json"], ["--format=json"]):
+        result = _run_cli(
+            ["--out-dir", str(trace_dir), str(script), *extra],
+            cwd=tmp_path,
+            env=env,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert _FORMAT_REMOVED not in result.stderr
+        assert _printed_argv(result) == [str(script.resolve()), *extra]
+
+
+def test_program_receives_format_args_after_double_dash(tmp_path: Path) -> None:
+    """``--`` still ends recorder options; the script then owns ``--format``."""
+    script = tmp_path / "program.py"
+    _write_script(script, _PRINT_ARGV)
+    env = _prepare_env()
+    trace_dir = tmp_path / "trace"
+
+    for extra in (["--format", "json"], ["--format=json"]):
+        result = _run_cli(
+            ["--out-dir", str(trace_dir), "--", str(script), *extra],
+            cwd=tmp_path,
+            env=env,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert _printed_argv(result) == [str(script.resolve()), *extra]
+
+        result = _run_cli(
+            ["--out-dir", str(trace_dir), str(script), "--", *extra],
+            cwd=tmp_path,
+            env=env,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert _printed_argv(result) == [str(script.resolve()), *extra]
+
+
+def test_pytest_receives_format_args(tmp_path: Path) -> None:
+    """``--format`` after ``--pytest`` is a pytest argument, not a recorder flag."""
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    (suite / "conftest.py").write_text(
+        "def pytest_addoption(parser):\n"
+        "    parser.addoption('--format', action='store', default=None)\n",
+        encoding="utf-8",
+    )
+    (suite / "test_argv.py").write_text(
+        "import json, sys\n"
+        "def test_argv():\n"
+        "    print(json.dumps(sys.argv))\n",
+        encoding="utf-8",
+    )
+    env = _prepare_env()
+    trace_dir = tmp_path / "trace"
+    test_file = suite / "test_argv.py"
+
+    for extra in (["--format", "json"], ["--format=json"]):
+        result = _run_cli(
+            [
+                "--out-dir",
+                str(trace_dir),
+                "--pytest",
+                str(test_file),
+                "-s",
+                *extra,
+            ],
+            cwd=tmp_path,
+            env=env,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert _FORMAT_REMOVED not in result.stderr
+        assert _printed_argv(result) == ["pytest", str(test_file), "-s", *extra]
+
+
+def test_unittest_receives_format_args(tmp_path: Path) -> None:
+    """``--format`` after ``--unittest`` is passed through to unittest.
+
+    unittest rejects unknown options before it imports the test module, so
+    the test prints ``sys.argv`` from a ``unittest.main`` wrapper installed
+    at interpreter startup. That is the argv the recorder handed unittest.
+    """
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    (suite / "sitecustomize.py").write_text(
+        "import sys, unittest\n"
+        "_real_main = unittest.main\n"
+        "def _main(*args, **kwargs):\n"
+        "    print(__import__('json').dumps(sys.argv), flush=True)\n"
+        "    return _real_main(*args, **kwargs)\n"
+        "unittest.main = _main\n",
+        encoding="utf-8",
+    )
+    test_file = suite / "test_argv.py"
+    test_file.write_text(
+        "import unittest\n"
+        "class T(unittest.TestCase):\n"
+        "    def test_ok(self):\n"
+        "        self.assertTrue(True)\n",
+        encoding="utf-8",
+    )
+    env = _prepare_env()
+    env["PYTHONPATH"] = str(suite) + os.pathsep + env.get("PYTHONPATH", "")
+    trace_dir = tmp_path / "trace"
+
+    for extra in (["--format", "json"], ["--format=json"]):
+        result = _run_cli(
+            ["--out-dir", str(trace_dir), "--unittest", str(test_file), *extra],
+            cwd=tmp_path,
+            env=env,
+            check=False,
+        )
+        # unittest itself rejects --format; the recorder must still have
+        # forwarded the flag instead of raising its own usage error.
+        assert _FORMAT_REMOVED not in result.stderr
+        assert _printed_argv(result) == ["unittest", str(test_file), *extra]
+
+
 def test_no_format_flag_in_help() -> None:
     """The ``--help`` output must not advertise ``--format`` or ``CODETRACER_FORMAT``."""
     env = _prepare_env()
