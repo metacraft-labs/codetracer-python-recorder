@@ -125,6 +125,48 @@ def _help_epilog() -> str:
 
 _TRACE_FILTER_COLON = "--trace-filter:"
 
+_FORMAT_REMOVED_MESSAGE = (
+    "the --format flag has been removed: the recorder always writes CTFS. "
+    "Use `ct print` to convert the trace to JSON or text."
+)
+
+
+def _is_removed_format_flag(arg: str) -> bool:
+    """Return ``True`` for the retired ``--format`` and ``--format=VALUE`` spellings."""
+    return arg == "--format" or arg.startswith("--format=")
+
+
+def _recorder_side_unknown_args(known: argparse.Namespace, remainder: Sequence[str]) -> list[str]:
+    """Return unknown arguments that stand where recorder options go.
+
+    ``parse_known_args`` has already consumed every recognised recorder
+    option together with its value, so a value such as ``--format`` never
+    appears here.  ``--pytest`` and ``--unittest`` take
+    ``nargs=REMAINDER``, therefore any leftover unknown argument stood
+    *before* that flag.  In script mode the same remainder is what the
+    parser later splits into an optional ``--``, the script path, and the
+    program arguments: a leading ``--`` starts the program, otherwise
+    option-like tokens before the first non-option token are still on the
+    recorder side of the border.
+    """
+    if known.pytest is not None or known.unittest is not None:
+        return list(remainder)
+
+    pending = list(remainder)
+    if pending and pending[0] == "--":
+        # Script-mode parsing pops this separator and treats the next
+        # token as the script, so nothing in *remainder* is recorder-side.
+        return []
+
+    recorder_side: list[str] = []
+    for arg in pending:
+        # The script path is the first remainder token that is not an
+        # unknown option.  ``-`` alone is a non-option in argparse.
+        if arg == "--" or arg == "-" or not arg.startswith("-"):
+            break
+        recorder_side.append(arg)
+    return recorder_side
+
 
 def _parse_recorder_options(
     parser: argparse.ArgumentParser, argv: Sequence[str]
@@ -354,17 +396,15 @@ def _parse_args(argv: Sequence[str]) -> RecorderCLIConfig:
     known, remainder = _parse_recorder_options(parser, argv)
 
     # Per Recorder-CLI-Conventions.md §4, the recorder is CTFS-only.  We
-    # explicitly reject any leftover ``--format`` flag (which used to be
+    # explicitly reject a leftover ``--format`` flag (which used to be
     # accepted in pre-2026-05 versions) so callers see a clear failure
     # rather than silently writing CTFS while believing they asked for
-    # JSON.  We check the original argv (not the remainder) because in
-    # script mode argparse may push ``--format`` past the script path
-    # into remainder, and we want to reject it regardless of position.
-    if any(arg == "--format" or arg.startswith("--format=") for arg in argv):
-        parser.error(
-            "the --format flag has been removed: the recorder always writes CTFS. "
-            "Use `ct print` to convert the trace to JSON or text."
-        )
+    # JSON.  Only a ``--format`` on the recorder side of the border is
+    # rejected: ``parse_known_args`` already separated recorder options
+    # from the program, and arguments after the script path, ``--``,
+    # ``--pytest`` or ``--unittest`` belong to the program.
+    if any(_is_removed_format_flag(arg) for arg in _recorder_side_unknown_args(known, remainder)):
+        parser.error(_FORMAT_REMOVED_MESSAGE)
 
     # Determine execution mode: pytest, unittest, or script
     pytest_args: list[str] | None = None

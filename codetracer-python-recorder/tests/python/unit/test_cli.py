@@ -87,6 +87,113 @@ def test_parse_args_rejects_format_flag(tmp_path: Path) -> None:
         _parse_args(["--format=json", str(script)])
 
 
+_FORMAT_REMOVED = (
+    "the --format flag has been removed: the recorder always writes CTFS. "
+    "Use `ct print` to convert the trace to JSON or text."
+)
+
+
+@pytest.mark.parametrize(
+    "argv_for",
+    [
+        lambda script: ["--format", "json", str(script)],
+        lambda script: ["--format=json", str(script)],
+        lambda script: ["--format", "json", "--", str(script)],
+        lambda script: ["--format=json", "--", str(script)],
+        lambda _script: ["--format", "json", "--pytest", "tests/x"],
+        lambda _script: ["--format=json", "--pytest", "tests/x"],
+        lambda _script: ["--format", "json", "--unittest", "discover"],
+        lambda _script: ["--format=json", "--unittest", "discover"],
+    ],
+)
+def test_parse_args_rejects_recorder_format_flag(
+    tmp_path: Path, argv_for, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--format` before the program target is still a recorder usage error."""
+    script = tmp_path / "main.py"
+    _write_script(script)
+
+    with pytest.raises(SystemExit) as excinfo:
+        _parse_args(argv_for(script))
+
+    assert excinfo.value.code == 2
+    assert _FORMAT_REMOVED in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("argv_for", "expected_attr", "expected_args"),
+    [
+        (
+            lambda script: [str(script), "--format", "json"],
+            "script_args",
+            ["--format", "json"],
+        ),
+        (
+            lambda script: [str(script), "--format=json"],
+            "script_args",
+            ["--format=json"],
+        ),
+        (
+            lambda script: ["--", str(script), "--format", "json"],
+            "script_args",
+            ["--format", "json"],
+        ),
+        (
+            lambda script: [str(script), "--", "--format=json"],
+            "script_args",
+            ["--format=json"],
+        ),
+        (
+            lambda _script: ["--pytest", "tests/x", "--format", "json"],
+            "pytest_args",
+            ["tests/x", "--format", "json"],
+        ),
+        (
+            lambda _script: ["--pytest", "tests/x", "--format=json"],
+            "pytest_args",
+            ["tests/x", "--format=json"],
+        ),
+        (
+            lambda _script: ["--unittest", "discover", "--format", "json"],
+            "unittest_args",
+            ["discover", "--format", "json"],
+        ),
+        (
+            lambda _script: ["--unittest", "discover", "--format=json"],
+            "unittest_args",
+            ["discover", "--format=json"],
+        ),
+    ],
+)
+def test_parse_args_leaves_program_format_flag(
+    tmp_path: Path, argv_for, expected_attr: str, expected_args: list[str]
+) -> None:
+    """`--format` after the target belongs to the program, not the recorder."""
+    script = tmp_path / "main.py"
+    _write_script(script)
+
+    config = _parse_args(argv_for(script))
+
+    assert getattr(config, expected_attr) == expected_args
+
+
+def test_parse_args_format_option_value_is_not_a_recorder_flag(tmp_path: Path) -> None:
+    """A recorder option value of ``--format`` must not trip the removed-flag check.
+
+    argparse keeps ``--out-dir=--format`` as a single token, so the value is
+    consumed with the option and never appears in the unknown-argument
+    remainder that marks the recorder/program border.
+    """
+    script = tmp_path / "main.py"
+    _write_script(script)
+    out_dir = tmp_path / "--format"
+
+    config = _parse_args([f"--out-dir={out_dir}", str(script), "ok"])
+
+    assert config.out_dir == out_dir.resolve()
+    assert config.script_args == ["ok"]
+
+
 def test_resolve_out_dir_prefers_cli_value(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """CLI ``--out-dir`` always wins over the env-var fallback (§5)."""
     env_dir = tmp_path / "env-traces"
