@@ -19,8 +19,9 @@ from importlib import metadata
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from . import flush, policy_snapshot, start, stop
+from . import flush, is_tracing, policy_snapshot, start, stop
 from .auto_start import ENV_TRACE_FILTER
+from .exec_guard import ExecGuard, warn_ended_early
 from .formats import DEFAULT_FORMAT
 from .session import record_uncaught_exception
 
@@ -793,6 +794,34 @@ def main(argv: Iterable[str] | None = None) -> int:
     snapshot = policy_snapshot()
     propagate_script_exit = bool(snapshot.get("propagate_script_exit"))
 
+    def finish_recording(status: int | None) -> bool:
+        """Close the trace; ``False`` when that failed (reported on stderr)."""
+        finished = True
+        try:
+            flush()
+        except Exception as exc:
+            finished = False
+            sys.stderr.write(f"Failed to flush Codetracer session: {exc}\n")
+        finally:
+            try:
+                stop(exit_code=status)
+            except Exception as exc:
+                finished = False
+                sys.stderr.write(f"Failed to stop Codetracer session: {exc}\n")
+        _serialise_metadata(
+            trace_dir, script=config.script, test_framework=test_framework
+        )
+        return finished
+
+    def finish_before_exec() -> bool:
+        nonlocal recorder_failed
+        if not is_tracing():
+            return False  # the program stopped the recording itself
+        recorder_failed = not finish_recording(None)
+        return True
+
+    exec_guard = ExecGuard(finish_before_exec)
+
     exit_code: int | None = None
     uncaught_exception = False
     recorder_failed = False
@@ -814,20 +843,13 @@ def main(argv: Iterable[str] | None = None) -> int:
             exit_code = _system_exit_status(exc)
     finally:
         try:
-            flush()
-        except Exception as exc:
-            recorder_failed = True
-            sys.stderr.write(f"Failed to flush Codetracer session: {exc}\n")
+            with exec_guard.finishing():
+                if exec_guard.ended_early:
+                    warn_ended_early(exit_code)
+                elif not finish_recording(exit_code):
+                    recorder_failed = True
         finally:
-            try:
-                stop(exit_code=exit_code)
-            except Exception as exc:
-                recorder_failed = True
-                sys.stderr.write(f"Failed to stop Codetracer session: {exc}\n")
-            finally:
-                sys.argv = old_argv
-
-    _serialise_metadata(trace_dir, script=config.script, test_framework=test_framework)
+            sys.argv = old_argv
 
     script_exit_code = exit_code if exit_code is not None else 0
 

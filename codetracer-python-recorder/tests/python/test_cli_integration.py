@@ -1096,3 +1096,202 @@ def test_uncaught_exception_is_recorded_with_its_traceback_and_sources(
     copy = trace_dir / "files" / Path(*Path(recorded_script).parts[1:])
     assert copy.is_file(), sorted(str(p) for p in trace_dir.rglob("*"))
     assert copy.read_text(encoding="utf-8") == script.read_text(encoding="utf-8")
+
+
+def _recorded_lines(trace_dir: Path) -> set[int]:
+    events = subprocess.run(
+        [str(_ct_print_binary()), "--events", str(_find_ct_file(trace_dir))],
+        capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    return {
+        e["line"] for e in map(json.loads, events)
+        if e.get("kind") == "step" and Path(e["path"]).name == "launcher.py"
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.exec* starts a new process on Windows")
+@pytest.mark.parametrize(
+    "call",
+    [
+        "os.execv(sys.executable, args)",
+        "os.execve(sys.executable, args, dict(os.environ))",
+        # tries every PATH entry: the attempts that fail must not end the recording
+        "os.environ['PATH'] = '/nonexistent' + os.pathsep + os.path.dirname(sys.executable); "
+        "os.execvp(os.path.basename(sys.executable), args)",
+    ],
+)
+def test_program_that_replaces_itself_keeps_its_steps(tmp_path: Path, call: str) -> None:
+    """A launcher ends in ``os.exec*``, so the CLI never gets control back."""
+    body = (
+        "import os, sys\n"
+        "marker = 41 + 1\n"
+        "args = [sys.executable, '-c', 'print(\"replacement ran\"); raise SystemExit(7)']\n"
+        f"{call}\n"
+    )
+    script = tmp_path / "launcher.py"
+    _write_script(script, body)
+    trace_dir = tmp_path / "trace"
+    proc = _run_cli(
+        ["--out-dir", str(trace_dir), str(script)], cwd=tmp_path, env=_prepare_env(), check=False
+    )
+    assert proc.returncode == 7, proc.stderr
+    assert proc.stdout == "replacement ran\n"
+    lines = _recorded_lines(trace_dir)
+    assert {1, 2, 3, 4} <= lines, f"every line of the launcher is a step: {lines}"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_exec_that_fails_or_runs_in_a_child_does_not_end_the_recording(tmp_path: Path) -> None:
+    body = (
+        "import os, sys\n"
+        "try:\n"
+        "    os.execv('/nonexistent/program', ['program'])\n"
+        "except FileNotFoundError:\n"
+        "    pass\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    os.execv(sys.executable, [sys.executable, '-c', ''])\n"
+        "os.waitpid(pid, 0)\n"
+        "print('after both')\n"
+    )
+    _, recorded = _record_full(tmp_path, body)
+    assert "after both" in json.dumps(recorded)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.exec* starts a new process on Windows")
+@pytest.mark.parametrize(
+    ("payload", "status", "text"), [("3", 3, ""), ("'stopped here'", 1, "stopped here\n"), ("None", 0, "")]
+)
+def test_exec_that_fails_after_the_recording_ended_is_reported(
+    tmp_path: Path, payload: str, status: int, text: str
+) -> None:
+    """The kernel refuses an executable text file without ``#!`` (ENOEXEC)."""
+    program = tmp_path / "no-interpreter"
+    program.write_text("just text\n")
+    program.chmod(0o755)
+    script = tmp_path / "launcher.py"
+    _write_script(
+        script,
+        "import os, sys\n"
+        "try:\n"
+        f"    os.execv({str(program)!r}, ['program'])\n"
+        "except OSError as error:\n"
+        "    print('went on')\n"
+        f"sys.exit({payload})\n",
+    )
+    trace_dir = tmp_path / "trace"
+    proc = _run_cli(
+        ["--propagate-script-exit", "--out-dir", str(trace_dir), str(script)],
+        cwd=tmp_path, env=_prepare_env(), check=False,
+    )
+    assert proc.stdout == "went on\n", proc.stderr
+    assert proc.returncode == status, proc.stderr
+    assert proc.stderr.startswith(text + "Warning: "), proc.stderr
+    assert proc.stderr.count("stopped here") == text.count("stopped here")
+    assert "os.exec* call that failed" in proc.stderr
+    assert f"exit status ({status})" in proc.stderr
+    lines = _recorded_lines(trace_dir)
+    assert {1, 3} <= lines and 5 not in lines, lines
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.exec* starts a new process on Windows")
+@pytest.mark.parametrize(
+    ("payload", "status", "text"), [("4", 4, ""), ("'no such program'", 1, "no such program\n")]
+)
+def test_sys_exit_in_a_program_that_wraps_os_execv(
+    tmp_path: Path, payload: str, status: int, text: str
+) -> None:
+    """The wrapper's exec cannot succeed, so the exit still belongs to the trace."""
+    script = tmp_path / "launcher.py"
+    _write_script(
+        script,
+        "import os, sys\n"
+        "real = os.execv\n"
+        "def execv(path, args):\n"
+        "    try:\n"
+        "        real(path, args)\n"
+        "    except FileNotFoundError:\n"
+        f"        sys.exit({payload})\n"
+        "os.execv = execv\n"
+        "os.execv('/nonexistent/program', ['program'])\n",
+    )
+    trace_dir = tmp_path / "trace"
+    proc = _run_cli(
+        ["--propagate-script-exit", "--out-dir", str(trace_dir), str(script)],
+        cwd=tmp_path, env=_prepare_env(), check=False,
+    )
+    assert (proc.returncode, proc.stderr) == (status, text)
+    assert {5, 7, 9} <= _recorded_lines(trace_dir)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.exec* starts a new process on Windows")
+@pytest.mark.parametrize("first", ["exec", "end of the program"])
+def test_exec_of_a_second_thread_waits_for_the_trace(tmp_path: Path, first: str) -> None:
+    done = tmp_path / "trace-finished"
+    code = f"import os; print(os.path.exists({str(done)!r}))"
+    script = tmp_path / "threads.py"
+    _write_script(
+        script,
+        "import os, sys, threading, time\n"
+        "from codetracer_python_recorder.exec_guard import ExecGuard\n"
+        "started = threading.Event()\n"
+        "def finish():\n"
+        "    started.set()\n"
+        "    time.sleep(1)\n"
+        f"    open({str(done)!r}, 'w').close()\n"
+        "    return True\n"
+        f"code = {code!r}\n"
+        "def replace():\n"
+        "    os.execv(sys.executable, [sys.executable, '-c', code])\n"
+        "guard = ExecGuard(finish)\n"
+        "threading.Thread(target=lambda: (started.wait(), replace()), daemon=True).start()\n"
+        + ("replace()\n" if first == "exec" else "with guard.finishing():\n    finish()\ntime.sleep(30)\n"),
+    )
+    proc = subprocess.run(
+        [sys.executable, str(script)], env=_prepare_env(), capture_output=True, text=True, timeout=60
+    )
+    assert proc.stdout == "True\n", proc.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.exec* starts a new process on Windows")
+def test_exec_stops_the_recording_even_if_flushing_fails(tmp_path: Path) -> None:
+    script = tmp_path / "launcher.py"
+    _write_script(
+        script, "import os, sys\nmarker = 1\nos.execv(sys.executable, [sys.executable, '-c', ''])\n"
+    )
+    trace_dir = tmp_path / "trace"
+    driver = (
+        "import codetracer_python_recorder.cli as cli\n"
+        "def flush():\n"
+        "    raise OSError('disk full')\n"
+        "cli.flush = flush\n"
+        f"cli.main(['--out-dir', {str(trace_dir)!r}, {str(script)!r}])\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", driver], cwd=tmp_path, env=_prepare_env(), capture_output=True, text=True
+    )
+    assert "Failed to flush Codetracer session: disk full" in proc.stderr
+    assert {1, 2, 3} <= _recorded_lines(trace_dir)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.exec* starts a new process on Windows")
+def test_auto_started_recording_survives_exec(tmp_path: Path) -> None:
+    """``CODETRACER_TRACE`` starts a recording without the CLI."""
+    script = tmp_path / "launcher.py"
+    _write_script(
+        script,
+        "import os, sys\n"
+        "import codetracer_python_recorder\n"
+        "def launch():\n"
+        "    marker = 1\n"
+        "    os.execv(sys.executable, [sys.executable, '-c', 'print(\"replacement ran\")'])\n"
+        "launch()\n",
+    )
+    trace_dir = tmp_path / "trace"
+    env = _prepare_env()
+    env["CODETRACER_TRACE"] = str(trace_dir)
+    proc = subprocess.run(
+        [sys.executable, str(script)], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60
+    )
+    assert proc.stdout == "replacement ran\n", proc.stderr
+    assert {4, 5} <= _recorded_lines(trace_dir)
