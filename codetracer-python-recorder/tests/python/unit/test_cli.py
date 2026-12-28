@@ -1,6 +1,10 @@
 """Unit tests for the recorder CLI helpers."""
+
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,6 +16,18 @@ from codetracer_python_recorder.cli import (
     _parse_args,
     recording_disabled,
     resolve_out_dir,
+)
+
+# ``sys.exit`` payloads whose process status and stderr ``python script.py``
+# defines, and which the recorder CLI must match.  See
+# https://docs.python.org/3/library/sys.html#sys.exit
+_SYS_EXIT_SCRIPTS: tuple[tuple[str, str], ...] = (
+    ("no_argument", "import sys\nsys.exit()\n"),
+    ("none", "import sys\nsys.exit(None)\n"),
+    ("zero", "import sys\nsys.exit(0)\n"),
+    ("three", "import sys\nsys.exit(3)\n"),
+    ("string", "import sys\nsys.exit('message')\n"),
+    ("tuple", "import sys\nsys.exit((1, 2))\n"),
 )
 
 
@@ -71,9 +87,7 @@ def test_parse_args_rejects_format_flag(tmp_path: Path) -> None:
         _parse_args(["--format=json", str(script)])
 
 
-def test_resolve_out_dir_prefers_cli_value(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_resolve_out_dir_prefers_cli_value(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """CLI ``--out-dir`` always wins over the env-var fallback (§5)."""
     env_dir = tmp_path / "env-traces"
     cli_dir = tmp_path / "cli-traces"
@@ -308,3 +322,163 @@ def test_parse_args_refuses_unknown_arguments_before_framework(
 
     assert excinfo.value.code == 2
     assert stray in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_status", "expected_stderr"),
+    [
+        (None, 0, ""),
+        (0, 0, ""),
+        (3, 3, ""),
+        (True, 1, ""),
+        (False, 0, ""),
+        ("message", 1, "message\n"),
+        ((1, 2), 1, "(1, 2)\n"),
+    ],
+)
+def test_system_exit_status_matches_python_sys_exit(
+    code: object,
+    expected_status: int,
+    expected_stderr: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The shared helper follows CPython's ``sys.exit`` documentation."""
+    from codetracer_python_recorder.cli import _system_exit_status
+
+    status = _system_exit_status(SystemExit(code))
+    captured = capsys.readouterr()
+
+    assert status == expected_status
+    assert captured.err == expected_stderr
+    assert captured.out == ""
+
+
+def test_system_exit_status_prints_non_integer_once(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from codetracer_python_recorder.cli import _system_exit_status
+
+    _system_exit_status(SystemExit("message"))
+    captured = capsys.readouterr()
+    assert captured.err == "message\n"
+    assert captured.err.count("message") == 1
+
+
+def _run_python(script: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _run_recorder(
+    script: Path,
+    *,
+    extra_args: list[str] | None = None,
+    disabled: bool = False,
+    out_dir: Path | None = None,
+) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env.pop(ENV_OUT_DIR, None)
+    if disabled:
+        env[ENV_DISABLED] = "1"
+    else:
+        env.pop(ENV_DISABLED, None)
+    args = [sys.executable, "-m", "codetracer_python_recorder"]
+    if extra_args:
+        args.extend(extra_args)
+    if out_dir is not None:
+        args.extend(["--out-dir", str(out_dir)])
+    args.append(str(script))
+    return subprocess.run(
+        args,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+
+
+def _assert_python_stderr_once(python_stderr: str, recorder_stderr: str, *, context: str) -> None:
+    """``python script.py`` writes a non-integer ``sys.exit`` payload once."""
+    if not python_stderr:
+        return
+    assert python_stderr in recorder_stderr, (
+        f"{context}: expected Python's sys.exit text {python_stderr!r} on "
+        f"stderr, got {recorder_stderr!r}"
+    )
+    assert recorder_stderr.count(python_stderr) == 1, (
+        f"{context}: sys.exit text must be printed once, got {recorder_stderr!r}"
+    )
+
+
+@pytest.mark.parametrize(("case", "source"), _SYS_EXIT_SCRIPTS)
+def test_disabled_cli_matches_python_sys_exit(case: str, source: str, tmp_path: Path) -> None:
+    """With recording disabled the CLI is a stand-in for ``python script.py``."""
+    script = tmp_path / f"{case}.py"
+    script.write_text(source, encoding="utf-8")
+
+    python = _run_python(script)
+    recorder = _run_recorder(script, disabled=True)
+
+    assert recorder.returncode == python.returncode, (
+        f"{case}: disabled recorder status {recorder.returncode} != "
+        f"python status {python.returncode}; stderr={recorder.stderr!r}"
+    )
+    _assert_python_stderr_once(python.stderr, recorder.stderr, context=f"{case} disabled")
+
+
+@pytest.mark.parametrize(("case", "source"), _SYS_EXIT_SCRIPTS)
+def test_propagate_cli_matches_python_sys_exit(case: str, source: str, tmp_path: Path) -> None:
+    """``--propagate-script-exit`` mirrors ``python script.py`` status and text."""
+    script = tmp_path / f"{case}.py"
+    script.write_text(source, encoding="utf-8")
+    trace_dir = tmp_path / "trace"
+
+    python = _run_python(script)
+    recorder = _run_recorder(
+        script,
+        extra_args=["--propagate-script-exit"],
+        out_dir=trace_dir,
+    )
+
+    assert recorder.returncode == python.returncode, (
+        f"{case}: propagated recorder status {recorder.returncode} != "
+        f"python status {python.returncode}; stderr={recorder.stderr!r}"
+    )
+    _assert_python_stderr_once(python.stderr, recorder.stderr, context=f"{case} propagate")
+
+
+@pytest.mark.parametrize(("case", "source"), _SYS_EXIT_SCRIPTS)
+def test_recorded_cli_sys_exit_matches_python_stderr_and_keeps_policy(
+    case: str, source: str, tmp_path: Path
+) -> None:
+    """Recording still suppresses a failed script's status, matching Python's text.
+
+    A successful ``sys.exit()`` / ``sys.exit(None)`` must not be reported as
+    a failure.  ``sys.exit(3)`` keeps today's policy: the process returns 0
+    and the downgrade notice names status 3.
+    """
+    script = tmp_path / f"{case}.py"
+    script.write_text(source, encoding="utf-8")
+    trace_dir = tmp_path / "trace"
+
+    python = _run_python(script)
+    recorder = _run_recorder(script, out_dir=trace_dir)
+
+    # Existing policy: a recorded script that fails still yields 0 unless
+    # --propagate-script-exit is given.
+    assert recorder.returncode == 0, recorder.stderr
+    _assert_python_stderr_once(python.stderr, recorder.stderr, context=f"{case} recorded")
+    if python.returncode == 0:
+        assert "returning 0" not in recorder.stderr, (
+            f"{case}: a successful sys.exit must not be reported as a "
+            f"suppressed failure; stderr={recorder.stderr!r}"
+        )
+    else:
+        assert f"status {python.returncode}; returning 0" in recorder.stderr, (
+            f"{case}: expected the existing downgrade notice for status "
+            f"{python.returncode}; stderr={recorder.stderr!r}"
+        )
