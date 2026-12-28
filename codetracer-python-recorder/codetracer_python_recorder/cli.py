@@ -559,7 +559,7 @@ def _run_unittest(unittest_args: list[str]) -> int:
         program = unittest.main(module=None, exit=False)
         return 0 if program.result.wasSuccessful() else 1
     except SystemExit as e:
-        return e.code if isinstance(e.code, int) else 1
+        return _system_exit_status(e)
     finally:
         sys.argv = old_argv
 
@@ -569,6 +569,36 @@ def _run_unittest(unittest_args: list[str]) -> int:
 # a shell reports a SIGINT death (128 + 2).
 _UNCAUGHT_EXCEPTION_EXIT = 1
 _KEYBOARD_INTERRUPT_EXIT = 130
+
+
+def _system_exit_status(exc: SystemExit) -> int:
+    """Return the process status CPython uses for a caught ``SystemExit``.
+
+    ``sys.exit`` documents the mapping this helper implements:
+
+    * ``None`` (including a bare ``sys.exit()``) is success, status 0.
+    * An integer is the status itself. ``bool`` is a subclass of ``int``,
+      so ``True`` and ``False`` become 1 and 0 as CPython treats them.
+    * Any other object is printed to stderr and yields status 1.
+
+    The three CLI paths that catch ``SystemExit`` (unittest fallback,
+    recording disabled, and a recorded script) share this helper so they
+    stay aligned with ``python script.py``.
+
+    https://docs.python.org/3/library/sys.html#sys.exit
+    """
+    code = exc.code
+    if code is None:
+        return 0
+    if isinstance(code, int):
+        return code
+    # CPython's handle_system_exit prints the object with a trailing
+    # newline. Do that here: catching SystemExit keeps the interpreter
+    # from printing it after the recorder has already decided the status.
+    print(code, file=sys.stderr)
+    with contextlib.suppress(OSError, ValueError):
+        sys.stderr.flush()
+    return 1
 
 
 def _script_traceback(tb, script: Path):
@@ -673,7 +703,7 @@ def _run_target_without_recording(config: RecorderCLIConfig) -> int:
             try:
                 runpy.run_path(str(config.script), run_name="__main__")
             except SystemExit as exc:
-                return exc.code if isinstance(exc.code, int) else 1
+                return _system_exit_status(exc)
             return 0
         sys.stderr.write("No execution mode specified\n")
         return 1
@@ -781,7 +811,7 @@ def main(argv: Iterable[str] | None = None) -> int:
                 sys.stderr.write("No execution mode specified\n")
                 exit_code = 1
         except SystemExit as exc:
-            exit_code = exc.code if isinstance(exc.code, int) else 1
+            exit_code = _system_exit_status(exc)
     finally:
         try:
             flush()
