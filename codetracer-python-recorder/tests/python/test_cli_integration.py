@@ -456,9 +456,14 @@ def _assert_format_rejected(result: subprocess.CompletedProcess[str]) -> None:
 def _printed_argv(result: subprocess.CompletedProcess[str]) -> list[str]:
     """Return the JSON argv line printed by the recorded program."""
     for line in result.stdout.splitlines():
-        if line.startswith("["):
-            loaded = json.loads(line)
-            assert isinstance(loaded, list)
+        start = line.find("[")
+        if start == -1:
+            continue
+        try:
+            loaded = json.loads(line[start:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(loaded, list):
             return loaded
     raise AssertionError(
         f"program did not print sys.argv; stdout={result.stdout!r} stderr={result.stderr!r}"
