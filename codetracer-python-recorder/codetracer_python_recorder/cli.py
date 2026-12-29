@@ -183,9 +183,10 @@ def _parse_recorder_options(
     """
     args = list(argv)
     known, remainder = parser.parse_known_args(args)
-    while remainder and remainder[0].startswith(_TRACE_FILTER_COLON):
-        index = args.index(remainder[0])
-        args[index] = "--trace-filter=" + args[index].removeprefix(_TRACE_FILTER_COLON)
+    # An option-like argument with a space in it counts as a positional one for
+    # argparse, so ``--trace-filter:my filter.toml`` arrives in ``program``.
+    while (first := next(iter([*remainder, *known.program]), "")).startswith(_TRACE_FILTER_COLON):
+        args[args.index(first)] = "--trace-filter=" + first.removeprefix(_TRACE_FILTER_COLON)
         known, remainder = parser.parse_known_args(args)
     return known, remainder
 
@@ -388,13 +389,18 @@ def _parse_args(argv: Sequence[str]) -> RecorderCLIConfig:
         ),
     )
 
-    # ``parse_known_args`` is intentionally kept so script-mode trailing
-    # arguments fall through into ``remainder``; an unknown flag in
-    # script mode is treated as a script argument.  With ``--pytest`` or
+    # The script path is the first argument that is neither a recorder option
+    # nor the value of one. It and everything behind it belong to the program,
+    # also what looks like a recorder option (``app.py -o result.txt``).
+    parser.add_argument("program", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
+
+    # ``parse_known_args`` is intentionally kept: an unknown flag before the
+    # script stays in ``remainder``, in front of the program.  With ``--pytest`` or
     # ``--unittest`` nothing may be left over (see below).  The ``--format``
     # flag is therefore *not* silently swallowed: see
     # ``test_format_flag_rejected`` for the error contract.
     known, remainder = _parse_recorder_options(parser, argv)
+    remainder = [*remainder, *known.program]
 
     # Per Recorder-CLI-Conventions.md §4, the recorder is CTFS-only.  We
     # explicitly reject a leftover ``--format`` flag (which used to be

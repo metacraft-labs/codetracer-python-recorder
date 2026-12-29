@@ -431,6 +431,299 @@ def test_parse_args_refuses_unknown_arguments_before_framework(
     assert stray in capsys.readouterr().err
 
 
+# Recorder option spellings the CLI accepts before the script.  After the
+# script path the same tokens belong to the program, even when the recorder
+# has an option of that name.
+_OUT_DIR_SPELLINGS: tuple[tuple[str, ...], ...] = (
+    ("--out-dir", "{out}"),
+    ("--out-dir={out}",),
+    ("-o", "{out}"),
+    ("-o{out}",),
+)
+_VALUELESS_RECORDER_OPTIONS: tuple[str, ...] = (
+    "--require-trace",
+    "--keep-partial-trace",
+    "--json-errors",
+    "--autoformat",
+    "--no-autoformat",
+    "--module-name-from-globals",
+    "--no-module-name-from-globals",
+    "--propagate-script-exit",
+    "--no-propagate-script-exit",
+    "--no-framework-filters",
+)
+_RECORDER_OPTIONS_AS_SCRIPT_ARGS: tuple[str, ...] = (
+    "--out-dir",
+    "-o",
+    "--activation-path",
+    "--trace-filter",
+    "--trace-filter:mine",
+    "--on-recorder-error",
+    "--require-trace",
+    "--keep-partial-trace",
+    "--log-level",
+    "--log-file",
+    "--json-errors",
+    "--io-capture",
+    "--module-name-from-globals",
+    "--no-module-name-from-globals",
+    "--propagate-script-exit",
+    "--no-propagate-script-exit",
+    "--monitoring-tool-id",
+    "--autoformat",
+    "--no-autoformat",
+    "--omniscient-db",
+    "--pytest",
+    "--unittest",
+    "--no-framework-filters",
+    "--version",
+    "-V",
+    "--help",
+    "-h",
+    "--format",
+)
+
+
+def _expand_out_dir_spelling(spelling: tuple[str, ...], out_dir: Path) -> list[str]:
+    return [part.format(out=out_dir) for part in spelling]
+
+
+@pytest.mark.parametrize("spelling", _OUT_DIR_SPELLINGS)
+def test_parse_args_out_dir_spellings_before_script(
+    tmp_path: Path, spelling: tuple[str, ...]
+) -> None:
+    """Each ``--out-dir`` / ``-o`` spelling before the script still names the trace folder."""
+    script = tmp_path / "app.py"
+    _write_script(script)
+    trace_dir = tmp_path / "custom-trace"
+
+    config = _parse_args([*_expand_out_dir_spelling(spelling, trace_dir), str(script)])
+
+    assert config.out_dir == trace_dir.resolve()
+    assert config.script == script.resolve()
+    assert config.script_args == []
+
+
+@pytest.mark.parametrize("spelling", _OUT_DIR_SPELLINGS)
+def test_parse_args_out_dir_spellings_behind_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: tuple[str, ...]
+) -> None:
+    """Each ``--out-dir`` / ``-o`` spelling behind the script is a script argument."""
+    monkeypatch.delenv(ENV_OUT_DIR, raising=False)
+    monkeypatch.chdir(tmp_path)
+    script = tmp_path / "app.py"
+    _write_script(script)
+    stolen = tmp_path / "result.txt"
+    behind = _expand_out_dir_spelling(spelling, stolen)
+
+    config = _parse_args([str(script), *behind])
+
+    assert config.script == script.resolve()
+    assert config.script_args == behind
+    assert config.out_dir == (tmp_path / "trace-out").resolve()
+
+
+def test_parse_args_trace_filter_colon_before_script(tmp_path: Path) -> None:
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    config = _parse_args(["--trace-filter:filters.toml", str(script)])
+
+    assert config.trace_filter == ("filters.toml",)
+    assert config.script_args == []
+
+
+def test_parse_args_trace_filter_colon_behind_script(tmp_path: Path) -> None:
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    config = _parse_args([str(script), "--trace-filter:filters.toml"])
+
+    assert config.trace_filter == ()
+    assert config.script_args == ["--trace-filter:filters.toml"]
+
+
+@pytest.mark.parametrize("flag", _VALUELESS_RECORDER_OPTIONS)
+def test_parse_args_valueless_option_before_script(tmp_path: Path, flag: str) -> None:
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    config = _parse_args([flag, str(script)])
+
+    assert config.script == script.resolve()
+    assert config.script_args == []
+
+
+@pytest.mark.parametrize("flag", _VALUELESS_RECORDER_OPTIONS)
+def test_parse_args_valueless_option_behind_script(tmp_path: Path, flag: str) -> None:
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    config = _parse_args([str(script), flag])
+
+    assert config.script == script.resolve()
+    assert config.script_args == [flag]
+
+
+def test_parse_args_repeated_trace_filter_before_script(tmp_path: Path) -> None:
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    config = _parse_args(["--trace-filter", "a.toml", "--trace-filter", "b.toml", str(script)])
+
+    assert config.trace_filter == ("a.toml", "b.toml")
+    assert config.script_args == []
+
+
+def test_parse_args_repeated_trace_filter_behind_script(tmp_path: Path) -> None:
+    script = tmp_path / "app.py"
+    _write_script(script)
+    behind = ["--trace-filter", "a.toml", "--trace-filter", "b.toml"]
+
+    config = _parse_args([str(script), *behind])
+
+    assert config.trace_filter == ()
+    assert config.script_args == behind
+
+
+@pytest.mark.parametrize("option", _RECORDER_OPTIONS_AS_SCRIPT_ARGS)
+def test_parse_args_script_argument_equal_to_recorder_option(tmp_path: Path, option: str) -> None:
+    """A script argument that equals a recorder option reaches the script unchanged."""
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    config = _parse_args([str(script), option, "payload"])
+
+    assert config.script == script.resolve()
+    assert config.script_args == [option, "payload"]
+    assert config.pytest_args is None
+    assert config.unittest_args is None
+
+
+def test_parse_args_double_dash_before_script_keeps_following_tokens(tmp_path: Path) -> None:
+    """``--`` directly before the script still starts the program; later tokens stay with it."""
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    config = _parse_args(["--", str(script), "-o", "result.txt", "--version"])
+
+    assert config.script == script.resolve()
+    assert config.script_args == ["-o", "result.txt", "--version"]
+
+
+def test_parse_args_double_dash_behind_script_is_stripped_and_rest_kept(tmp_path: Path) -> None:
+    """``--`` directly behind the script is still consumed; later tokens stay with the script."""
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    config = _parse_args([str(script), "--", "-o", "result.txt", "--version"])
+
+    assert config.script == script.resolve()
+    assert config.script_args == ["-o", "result.txt", "--version"]
+
+
+def test_parse_args_script_path_equal_to_option_value(tmp_path: Path) -> None:
+    """The value of ``--out-dir`` may equal the script path; the second token is the script."""
+    script = tmp_path / "same-name"
+    _write_script(script)
+
+    config = _parse_args(["--out-dir", str(script), str(script), "--version"])
+
+    assert config.out_dir == script.resolve()
+    assert config.script == script.resolve()
+    assert config.script_args == ["--version"]
+
+
+def test_parse_args_unknown_option_before_script_is_still_the_script_token(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An unknown option before the script still occupies the script-path slot."""
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    with pytest.raises(SystemExit) as excinfo:
+        _parse_args(["--not-a-recorder-flag", str(script)])
+
+    assert excinfo.value.code == 2
+    assert "--not-a-recorder-flag" in capsys.readouterr().err
+
+
+def test_parse_args_clustered_short_flags_before_script_still_work(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``-Vo`` before the script is still the recorder version flag, as today."""
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    with pytest.raises(SystemExit) as version_exit:
+        _parse_args(["-Vo", str(script)])
+    # argparse binds the script token to ``-o`` and then ``-V`` exits.
+    assert version_exit.value.code == 0
+    assert "codetracer-python-recorder" in capsys.readouterr().out
+
+
+def test_parse_args_version_and_help_before_script_still_exit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    with pytest.raises(SystemExit) as version_exit:
+        _parse_args(["--version", str(script)])
+    assert version_exit.value.code == 0
+    assert "codetracer-python-recorder" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as help_exit:
+        _parse_args(["--help", str(script)])
+    assert help_exit.value.code == 0
+    assert "usage:" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "argv_for",
+    [
+        lambda script: ["--log-level", "debug", str(script)],
+        lambda script: ["--log-level=debug", str(script)],
+        lambda script: ["--log-file", "recorder.log", str(script)],
+        lambda script: ["--activation-path", str(script), str(script)],
+        lambda script: ["--on-recorder-error", "disable", str(script)],
+        lambda script: ["--io-capture", "off", str(script)],
+        lambda script: ["--monitoring-tool-id", "3", str(script)],
+        lambda script: ["--omniscient-db", "off", str(script)],
+    ],
+)
+def test_parse_args_valued_options_before_script(tmp_path: Path, argv_for) -> None:
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    config = _parse_args(argv_for(script))
+
+    assert config.script == script.resolve()
+    assert config.script_args == []
+
+
+@pytest.mark.parametrize(
+    "behind",
+    [
+        ["--log-level", "debug"],
+        ["--log-level=debug"],
+        ["--help"],
+        ["--version"],
+        ["-o", "result.txt"],
+    ],
+)
+def test_parse_args_valued_and_help_options_behind_script(
+    tmp_path: Path, behind: list[str]
+) -> None:
+    script = tmp_path / "app.py"
+    _write_script(script)
+
+    config = _parse_args([str(script), *behind])
+
+    assert config.script == script.resolve()
+    assert config.script_args == behind
+
+
 @pytest.mark.parametrize(
     ("code", "expected_status", "expected_stderr"),
     [
