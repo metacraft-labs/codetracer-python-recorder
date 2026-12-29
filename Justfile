@@ -228,6 +228,24 @@ smoke-wheel artifact="wheel" interpreter=".venv/bin/python":
     "$VENV_PY" -m pip install "$FILE"; \
     "$VENV_PY" -m codetracer_python_recorder --help >/dev/null
 
+# Record with a RELEASED CodeTracer (its tag, e.g. 26.10.1) on a fresh Ubuntu
+# 24.04 container, as the Python guide says, using a built wheel (or a requirement such as
+# codetracer_python_recorder==0.4.0). The release workflow runs the same check
+# (job released-codetracer). Needs docker or podman.
+check-released-codetracer wheel codetracer:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # docker first: the CI job uses it. Rootless podman can hang in dpkg while
+    # it unpacks a package that replaces files of the image.
+    engine=$(command -v docker || command -v podman)
+    target='{{wheel}}'; mounts=()
+    if [[ "$target" == *.whl ]]; then
+        mounts=(-v "$(realpath "$target"):/wheels/$(basename "$target"):ro")
+        target="/wheels/$(basename "$target")"
+    fi
+    "$engine" run --rm --pull=always -v "$PWD/scripts/check-released-codetracer.sh:/check.sh:ro" \
+        "${mounts[@]}" docker.io/library/ubuntu:24.04 sh /check.sh "$target" '{{codetracer}}'
+
 # Format Rust code
 format-rust:
     cargo fmt --manifest-path codetracer-python-recorder/Cargo.toml --all

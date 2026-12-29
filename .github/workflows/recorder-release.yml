@@ -18,9 +18,12 @@ on:
         type: boolean
         default: false
 
+# Read only for every job. The OIDC token for Trusted Publishing
+# (`id-token: write`) is granted only to the two publish jobs, which set it
+# themselves: verify, build and released-codetracer run the code under test
+# and third-party packages, and must not be able to mint it.
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: recorder-release-${{ github.ref }}
@@ -147,6 +150,35 @@ jobs:
         with:
           gh-token: ${{ steps.ci_token.outputs.token }}
 
+      # The three steps below run in bash on every leg. The last release run
+      # (31701060359, 2026-08-13) died on the Windows leg with "bash: command
+      # not found": that runner had no bash on PATH. Today's Windows runners
+      # have one (setup-dev-env, which starts with bash steps, passed on them
+      # on 2026-12-04), but nothing here should depend on how a runner image
+      # sets PATH, so this step finds Git for Windows' bash and puts it first,
+      # or fails naming what is missing.
+      - name: Put bash on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $candidates = @()
+          $onPath = Get-Command bash.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.Source -notmatch '\\System32\\' }
+          if ($onPath) { $candidates += $onPath.Source }
+          $git = Get-Command git.exe -ErrorAction SilentlyContinue
+          if ($git) {
+            # ...\Git\cmd\git.exe or ...\Git\bin\git.exe -> ...\Git\bin\bash.exe
+            $candidates += Join-Path (Split-Path (Split-Path $git.Source)) 'bin\bash.exe'
+          }
+          $candidates += "$env:ProgramFiles\Git\bin\bash.exe"
+          $bash = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $bash) {
+            Write-Output "::error::No bash found: neither on PATH (outside System32, whose bash.exe is WSL's) nor beside git.exe nor in $env:ProgramFiles\Git\bin. Install Git for Windows on the runner."
+            exit 1
+          }
+          Write-Output "bash: $bash"
+          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path $bash)
+
       - name: Check recorder version parity
         shell: bash
         run: |
@@ -202,9 +234,11 @@ jobs:
           attic-endpoint: ${{ vars.ATTIC_ENDPOINT }}
 
       - name: Build artefacts (Linux targets)
-        # The eph-linux-* self-hosted runners are NixOS VMs without a Docker
-        # daemon, so maturin's manylinux container build cannot run. Build in
-        # the repo's nix dev shell instead (maturin + Rust + capnproto + the
+        # The wheels are built in the repo's nix dev shell, not in maturin's
+        # manylinux container (this was written when the eph-linux-* runners
+        # had no Docker daemon; the runner image has provided one since
+        # 2026-09, see the released-codetracer job). Build in
+        # the repo's nix dev shell (maturin + Rust + capnproto + the
         # sibling path deps), and make the wheels portable across distros with
         # `maturin --zig`: zig links the extension against an old glibc so the
         # wheel earns a real manylinux tag WITHOUT Docker
@@ -301,9 +335,71 @@ jobs:
             codetracer-python-recorder/dist/*
           if-no-files-found: error
 
+  released-codetracer:
+    # The wheel this run built, installed the way the Python guide says, on a
+    # fresh Ubuntu 24.04 with its own Python 3.12, must record with the
+    # CodeTracer release it is released together with
+    # (scripts/check-released-codetracer.sh). Recorder 0.3.0 passed every test
+    # and still could not record with CodeTracer 26.10.1, which starts it with
+    # `--out-dir`: no test had put the two releases together.
+    name: Record with the released CodeTracer it ships with
+    needs: build
+    # Read only, stated here as well as at the top: it installs third-party
+    # packages and runs them, so it must never get `id-token: write`. It has
+    # no environment, uploads nothing, and only reads the artefacts the
+    # publish jobs download from the build jobs.
+    permissions:
+      contents: read
+    # Self-hosted like every job here. The runner image provides the Docker
+    # daemon the fresh Ubuntu comes from: codetracer's appimage-cross-distro
+    # job runs its distro matrix the same way since the runner images were
+    # consolidated (codetracer 1291fb97c, 2026-09-05).
+    # An ephemeral runner.
+    runs-on: [self-hosted, linux, x64, ephemeral, incus]
+    timeout-minutes: 30
+    env:
+      # The CodeTracer release (its tag, e.g. 26.12.1) this recorder release
+      # is published together with. Set it in the release commit; while it is
+      # empty this job fails, so nothing is published. No earlier CodeTracer
+      # can be named: 25.11 starts the recorder with `--trace-dir --format
+      # json`, and 26.10 reads CTFS containers up to version 4 while 0.4.0
+      # writes version 5.
+      CODETRACER_RELEASE: ""
+    steps:
+      - name: A CodeTracer release is named
+        run: |
+          if [ -z "$CODETRACER_RELEASE" ]; then
+            echo "::error::CODETRACER_RELEASE is empty: name the CodeTracer release this recorder is published with (job released-codetracer)."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the Linux x86_64 artefacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-linux-x86_64
+          path: dist
+      - name: This wheel records with that CodeTracer release
+        run: |
+          WHEEL=$(cd dist && ls codetracer_python_recorder-*-cp312-*manylinux*x86_64*.whl)
+          docker run --rm --pull=always \
+            -v "$PWD/scripts/check-released-codetracer.sh:/check.sh:ro" \
+            -v "$PWD/dist:/wheels:ro" \
+            ubuntu:24.04 sh /check.sh "/wheels/$WHEEL" "$CODETRACER_RELEASE"
+      - name: Negative control, the check fails for recorder 0.3.0
+        # Without this, a check that passed for any recorder would pass here
+        # too. 0.3.0 does not accept `--out-dir`, so no CodeTracer that starts
+        # the recorder with it can record with 0.3.0.
+        run: |
+          docker run --rm \
+            -v "$PWD/scripts/check-released-codetracer.sh:/check.sh:ro" \
+            -e CODETRACER_CHECK_EXPECT=fail \
+            ubuntu:24.04 sh /check.sh codetracer_python_recorder==0.3.0 "$CODETRACER_RELEASE"
+
   publish-testpypi:
     name: Publish to TestPyPI
-    needs: build
+    needs: [build, released-codetracer]
     # Publish on a real tag push, or on a manual dispatch only when the
     # operator explicitly opts in. A plain workflow_dispatch is a build-only
     # validation run (verify + build + upload artefacts) that publishes
@@ -312,6 +408,9 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     environment:
       name: testpypi
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

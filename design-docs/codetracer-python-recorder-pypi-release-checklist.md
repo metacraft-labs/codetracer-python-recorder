@@ -14,6 +14,7 @@
      interpreter (`UV_PYTHON` must cover the whole session: a `-p` given to one `uv`
      command is dropped by the next `uv run`).
    - Build wheels and sdist (`just build` or `maturin build --release --sdist`) and perform a smoke install in a clean virtualenv (`python -m pip install dist/*.whl` and run `python -m codetracer_python_recorder --help`).
+   - Record with the CodeTracer release this recorder ships with: `just check-released-codetracer <linux cp312 wheel> <codetracer-version>` follows the Python guide on a fresh Ubuntu 24.04 and needs a recording. Set `CODETRACER_RELEASE` in the workflow's `released-codetracer` job to that release; the job runs the same check, and publishing waits for it. A `--help` smoke does not show that `ct record` can start the recorder: 0.3.0 passed it and could not record with CodeTracer 26.10.1.
 4. **Prepare the release tag**
    - Commit changes following Conventional Commits (`feat:`/`fix:` etc.).
    - Run `git tag -a recorder-vX.Y.Z -m "codetracer-python-recorder vX.Y.Z"` and push with `git push origin recorder-vX.Y.Z`.
