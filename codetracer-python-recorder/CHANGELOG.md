@@ -6,13 +6,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
-### Fixed
+## [0.4.0] - unreleased
 
-- A program that replaces itself with `os.exec*` (a launcher script) keeps its steps: the CLI closes the recording on CPython's `os.exec` audit event. The trace of such a program held no step. The same holds for a recording started by `CODETRACER_TRACE`. When an exec fails only in the kernel (no `#!` line, a missing interpreter, too long an argument list), the program goes on unrecorded and the recorder says so.
+The release date is set when the `recorder-v0.4.0` tag is made.
+
+This release follows the CLI convention CodeTracer's `ct record` uses for every recorder, and writes the CTFS container version 5. It is released together with the CodeTracer release that starts the recorder with `--out-dir` and reads that container, and it works with no earlier CodeTracer: 25.11 starts the recorder with `--trace-dir --format json` and reads a JSON trace, and 26.10 reads containers up to version 4. Keep 0.3.0 for those releases (`pip install "codetracer_python_recorder<0.4"`).
+
+### Breaking
+
+- The package is licensed under the Apache License 2.0, like the rest of the repository since June 2026. Releases up to and including 0.3.0 remain under the MIT licence.
+- `--trace-dir` is now `--out-dir` (short form `-o`). When it is not given, the recorder writes to `$CODETRACER_PYTHON_RECORDER_OUT_DIR`, and then to `./trace-out`.
+- The recorder writes one CTFS container (`<program>.ct`) and no JSON trace. `--format` and `CODETRACER_FORMAT` are removed; convert a recording with `ct print` to read it as JSON or text.
+- `trace_metadata.json` and the other JSON sidecars are no longer written; the metadata is inside the container.
+
+### Added
+
+- `--version` / `-V`.
+- `--pytest ARGS...` and `--unittest ARGS...` record a test run; everything after the flag goes to the test framework. A built-in filter leaves out the framework's own code; `--no-framework-filters` turns it off.
+- WSGI and ASGI middleware (`codetracer_python_recorder.middleware`) record each HTTP request as a span in the recording.
+- Correlation markers: `mark_correlation_send` / `mark_correlation_recv` let a program declare where a value leaves it or arrives, so CodeTracer can follow the value from one recording into another.
+- Assignment events are reconstructed from line events, so the recording shows which variable a line assigned.
+- Minified sources are formatted with `black` when they are recorded, and the formatted view is stored in the recording. `--no-autoformat` or `CT_AUTOFORMAT=0` turns this off. `black` is now a runtime dependency.
+- The trace filter chain is recorded in the container's metadata.
 
 ### Changed
 
 - The recorder registers with `sys.monitoring` on `DEBUGGER_ID` (0) instead of the hard-coded optimizer id 5. `CODETRACER_MONITORING_TOOL_ID`, `--monitoring-tool-id`, and `configure_policy(monitoring_tool_id=...)` pin an id in the documented range 0 through 5. When the preferred id is not pinned and is already in use, the recorder takes the next free id among 3 and 4. A pinned id that is taken, or a search with no free id left, fails with an error naming the tool that holds each conflicting id. The id is released when the session stops. `CODETRACER_MONITORING_TOOL_ID=auto` or `configure_policy(monitoring_tool_id="auto")` clears a pin.
+- The trace writer is the shared CTFS writer used by every CodeTracer recorder.
+
+### Fixed
+
+- A multi-threaded program could hang while it was recorded, when a value's `__str__` released the GIL inside a monitoring callback.
+- A script that ends with an uncaught exception now records an `Error` event and its traceback, and the recording carries copies of the recorded sources.
+- `sys.exit()` and `sys.exit(None)` count as status 0, and `sys.exit("message")` prints the message to stderr and counts as status 1, as in `python script.py`. As before, the recorder returns the script's status only with `--propagate-script-exit`.
+- Output written to stderr is recorded as stderr, and captured output is attributed to the nearest frame that has a source file.
+- Module names: a file is never named after its package; a module whose name segment starts with a digit is named by its path; `sys.path` entries match only at a path separator, and entries that are not strings are skipped.
+- A call's entry step is the function's definition line.
+- The non-local monitoring callbacks (`RAISE`, `RERAISE`, `EXCEPTION_HANDLED`, `PY_UNWIND`, `PY_THROW`, `C_RETURN`, `C_RAISE`) can no longer return `sys.monitoring.DISABLE`, which CPython 3.12 and 3.13 reject with `ValueError`.
+- A program that replaces itself with `os.exec*` (a launcher script) keeps its steps: the CLI closes the recording on CPython's `os.exec` audit event. The trace of such a program held no step. The same holds for a recording started by `CODETRACER_TRACE`. When an exec fails only in the kernel (no `#!` line, a missing interpreter, too long an argument list), the program goes on unrecorded and the recorder says so.
 
 ## [0.3.0] - 2025-10-28
 
@@ -51,7 +82,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Support for generating `trace_metadata.json` and `trace_paths.json` artefacts compatible with the Codetracer db-backend importer.
 - Cross-platform packaging targeting CPython 3.12 and 3.13 on Linux (manylinux2014 `x86_64`/`aarch64`), macOS universal2, and Windows `amd64`.
 
-[Unreleased]: https://github.com/metacraft-labs/cpr-main/compare/recorder-v0.3.0...HEAD
+[Unreleased]: https://github.com/metacraft-labs/codetracer-python-recorder/compare/recorder-v0.4.0...HEAD
+[0.4.0]: https://github.com/metacraft-labs/codetracer-python-recorder/compare/recorder-v0.3.0...recorder-v0.4.0
 [0.3.0]: https://github.com/metacraft-labs/cpr-main/compare/recorder-v0.2.0...recorder-v0.3.0
 [0.2.0]: https://github.com/metacraft-labs/cpr-main/compare/recorder-v0.1.0...recorder-v0.2.0
 [0.1.0]: https://github.com/metacraft-labs/cpr-main/releases/tag/recorder-v0.1.0
