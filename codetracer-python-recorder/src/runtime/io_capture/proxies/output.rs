@@ -14,7 +14,7 @@ macro_rules! define_output_proxy {
 
         impl $name {
             pub fn new(
-                original: PyObject,
+                original: Py<PyAny>,
                 sink: Arc<dyn crate::runtime::io_capture::events::ProxySink>,
                 ledgers: Option<MirrorLedgers>,
             ) -> Self {
@@ -51,21 +51,21 @@ macro_rules! define_output_proxy {
             }
 
             #[getter]
-            fn encoding(&self, py: Python<'_>) -> PyResult<PyObject> {
+            fn encoding(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
                 self.inner.getattr(py, "encoding")
             }
 
             #[getter]
-            fn errors(&self, py: Python<'_>) -> PyResult<PyObject> {
+            fn errors(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
                 self.inner.getattr(py, "errors")
             }
 
             #[getter]
-            fn buffer(&self, py: Python<'_>) -> PyResult<PyObject> {
+            fn buffer(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
                 self.inner.getattr(py, "buffer")
             }
 
-            fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<PyObject> {
+            fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
                 self.inner.getattr(py, name)
             }
         }

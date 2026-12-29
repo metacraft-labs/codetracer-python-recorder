@@ -33,7 +33,7 @@ impl Tracer for PrintTracer {
 
 #[test]
 fn tracer_prints_on_call() {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         CALL_COUNT.store(0, Ordering::SeqCst);
         uninstall_tracer(py).ok();
         install_tracer(py, Box::new(PrintTracer)).unwrap();
@@ -332,7 +332,7 @@ impl Tracer for CountingTracer {
 
 #[test]
 fn tracer_handles_all_events() {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         reset_all_counts();
         if let Err(e) = install_tracer(py, Box::new(CountingTracer)) {
             e.print(py);
@@ -487,7 +487,7 @@ for _ in only_stop_iter():
 
 #[test]
 fn tracer_counts_resume_throw_and_unwind_events() {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         reset_all_counts();
         if let Err(e) = install_tracer(py, Box::new(CountingTracer)) {
             e.print(py);

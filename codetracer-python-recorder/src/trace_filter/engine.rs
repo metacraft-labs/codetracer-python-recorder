@@ -51,34 +51,11 @@ use once_cell::sync::Lazy;
 use pyo3::prelude::*;
 use pyo3::PyErr;
 
-// Direct FFI bindings to the CPython `co_extra` slot API.  pyo3-ffi 0.25
-// declares the old underscored names (`_PyEval_RequestCodeExtraIndex`,
-// `_PyCode_GetExtra`, `_PyCode_SetExtra`) but Python 3.13+ no longer
-// exports those as ELF symbols — they survive only as `static inline`
-// wrappers in the public header — so linking against `pyo3-ffi`'s
-// declarations fails. The replacement names blessed by PEP 689 are
-// `PyUnstable_*`; we bind them ourselves to keep the migration
-// independent of any future pyo3-ffi release.
-//
-// References:
-//   https://peps.python.org/pep-0689/
-//   include/python3.13/cpython/code.h  (declares the PyUnstable_* names)
-//   include/python3.13/cpython/ceval.h
-extern "C" {
-    fn PyUnstable_Eval_RequestCodeExtraIndex(
-        func: unsafe extern "C" fn(*mut c_void),
-    ) -> pyo3::ffi::Py_ssize_t;
-    fn PyUnstable_Code_GetExtra(
-        code: *mut pyo3::ffi::PyObject,
-        index: pyo3::ffi::Py_ssize_t,
-        extra: *mut *mut c_void,
-    ) -> std::ffi::c_int;
-    fn PyUnstable_Code_SetExtra(
-        code: *mut pyo3::ffi::PyObject,
-        index: pyo3::ffi::Py_ssize_t,
-        extra: *mut c_void,
-    ) -> std::ffi::c_int;
-}
+// The `co_extra` slot API under its PEP 689 names. The declarations are
+// pyo3-ffi's: on Windows only those are linked against the Python DLL.
+use pyo3::ffi::{
+    PyUnstable_Code_GetExtra, PyUnstable_Code_SetExtra, PyUnstable_Eval_RequestCodeExtraIndex,
+};
 use recorder_errors::{target, ErrorCode, RecorderResult};
 use std::ffi::c_void;
 use std::path::Path;
@@ -181,7 +158,7 @@ impl TraceFilterEngine {
     /// Construct the engine from a fully resolved configuration.
     pub fn new(config: TraceFilterConfig) -> Self {
         let classifier = Classifier::new(config);
-        Python::with_gil(|py| Self {
+        Python::attach(|py| Self {
             classifier: Arc::new(classifier),
             cache_generation: NEXT_ENGINE_GENERATION.fetch_add(1, Ordering::Relaxed),
             code_extra_index: ensure_code_extra_index(py),
@@ -428,7 +405,7 @@ mod tests {
         let code_obj = func
             .getattr("__code__")
             .map_err(|err| py_attr_error("__code__", err))?
-            .downcast_into::<PyCode>()
+            .cast_into::<PyCode>()
             .map_err(|err| py_attr_error("__code__", err.into()))?;
         Ok(code_obj)
     }
@@ -456,7 +433,7 @@ mod tests {
             "#,
         )?;
 
-        Python::with_gil(|py| -> RecorderResult<()> {
+        Python::attach(|py| -> RecorderResult<()> {
             let module = load_module(
                 py,
                 "app.foo",
@@ -513,7 +490,7 @@ mod tests {
             "#,
         )?;
 
-        Python::with_gil(|py| -> RecorderResult<()> {
+        Python::attach(|py| -> RecorderResult<()> {
             let module = load_module(
                 py,
                 "app.foo",
@@ -554,7 +531,7 @@ mod tests {
         let config = TraceFilterConfig::from_inline_and_paths(&[("inline", inline)], &[])
             .map_err(convert_error)?;
 
-        Python::with_gil(|py| -> RecorderResult<()> {
+        Python::attach(|py| -> RecorderResult<()> {
             let project = tempdir().expect("project");
             let project_root = project.path();
             let app_dir = project_root.join("app");
@@ -570,11 +547,10 @@ mod tests {
             let sys = py.import("sys").expect("import sys");
             let sys_path_any = sys.getattr("path").expect("sys.path");
             let sys_path: Bound<'_, PyList> =
-                sys_path_any.downcast_into::<PyList>().expect("path list");
+                sys_path_any.cast_into::<PyList>().expect("path list");
             let sys_modules_any = sys.getattr("modules").expect("sys.modules");
-            let sys_modules: Bound<'_, PyDict> = sys_modules_any
-                .downcast_into::<PyDict>()
-                .expect("modules dict");
+            let sys_modules: Bound<'_, PyDict> =
+                sys_modules_any.cast_into::<PyDict>().expect("modules dict");
             let _ = sys_modules.del_item("app.foo");
             let _ = sys_modules.del_item("app");
             sys_path
@@ -586,7 +562,7 @@ mod tests {
             let code_obj = func
                 .getattr("__code__")
                 .expect("__code__")
-                .downcast_into::<PyCode>()
+                .cast_into::<PyCode>()
                 .expect("PyCode");
             let wrapper = CodeObjectWrapper::new(py, &code_obj);
 
@@ -634,7 +610,7 @@ mod tests {
         let config = TraceFilterConfig::from_inline_and_paths(&[("inline", inline)], &[])
             .map_err(convert_error)?;
 
-        Python::with_gil(|py| -> RecorderResult<()> {
+        Python::attach(|py| -> RecorderResult<()> {
             let root = tempdir().expect("root");
             let migrations = root.path().join("myapp").join("migrations");
             fs::create_dir_all(&migrations).expect("create packages");
@@ -700,7 +676,7 @@ mod tests {
         let config = TraceFilterConfig::from_inline_and_paths(&[("inline", inline)], &[])
             .map_err(convert_error)?;
 
-        Python::with_gil(|py| -> RecorderResult<()> {
+        Python::attach(|py| -> RecorderResult<()> {
             let root = tempdir().expect("root");
             let migrations = root.path().join("myapp").join("migrations");
             fs::create_dir_all(&migrations).expect("create packages");

@@ -21,7 +21,7 @@ const UNIQUE_CODE_OBJECTS: usize =
     (SERVICES_MODULES + WORKER_MODULES + EXTERNAL_MODULES) * FUNCTIONS_PER_MODULE;
 
 fn bench_trace_filters(c: &mut Criterion) {
-    pyo3::prepare_freethreaded_python();
+    Python::initialize();
 
     let workspace = BenchWorkspace::initialise();
     let dataset = Arc::clone(&workspace.dataset);
@@ -48,7 +48,7 @@ criterion_main!(trace_filter);
 
 fn run_workload(engine: &TraceFilterEngine, dataset: &WorkloadDataset) {
     let kind = ValueKind::Local;
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         for &index in &dataset.event_indices {
             let code = dataset.codes[index].as_ref();
             let resolution = engine
@@ -63,7 +63,7 @@ fn run_workload(engine: &TraceFilterEngine, dataset: &WorkloadDataset) {
 }
 
 fn prewarm_engine(engine: &TraceFilterEngine, dataset: &WorkloadDataset) {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         for code in &dataset.codes {
             let _ = engine
                 .resolve(py, code.as_ref(), None)
@@ -86,7 +86,7 @@ impl BenchWorkspace {
         fs::create_dir_all(&codetracer_dir).expect("failed to create .codetracer directory");
 
         let filters = FilterFiles::create(&codetracer_dir);
-        let dataset = Python::with_gil(|py| WorkloadDataset::new(py, &project_root))
+        let dataset = Python::attach(|py| WorkloadDataset::new(py, &project_root))
             .expect("failed to build workload dataset");
 
         BenchWorkspace {
@@ -177,7 +177,7 @@ impl WorkloadDataset {
             for idx in 0..spec.functions {
                 let func_name = format!("{}_{}", spec.func_prefix, idx);
                 let func: Bound<'_, PyAny> = module.getattr(&func_name)?;
-                let code = func.getattr("__code__")?.downcast_into::<PyCode>()?;
+                let code = func.getattr("__code__")?.cast_into::<PyCode>()?;
                 codes.push(Arc::new(CodeObjectWrapper::new(py, &code)));
             }
         }

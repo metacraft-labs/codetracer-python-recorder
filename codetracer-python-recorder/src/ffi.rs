@@ -111,7 +111,7 @@ pub fn map_recorder_error(err: RecorderError) -> PyErr {
         _ => PyInternalError::new_err(text.clone()),
     };
 
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let instance = pyerr.value(py);
         let _ = instance.setattr("code", code.as_str());
         let _ = instance.setattr("kind", format!("{:?}", kind));
@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn map_recorder_error_sets_python_attributes() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let err = usage!(ErrorCode::UnsupportedFormat, "invalid trace format")
                 .with_context("format", "yaml")
                 .with_source(std::io::Error::new(std::io::ErrorKind::Other, "boom"));
@@ -170,7 +170,7 @@ mod tests {
             );
             let context_obj = value.getattr("context").expect("context attribute");
             let ctx = context_obj
-                .downcast::<PyDict>()
+                .cast::<PyDict>()
                 .expect("context attribute downcast");
             let format_value = ctx
                 .get_item("format")
@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn dispatch_converts_recorder_error_to_pyerr() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let result: PyResult<()> =
                 dispatch("dispatch_env", || Err(enverr!(ErrorCode::Io, "disk full")));
             let err = result.expect_err("expected PyErr");
@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn dispatch_converts_panic_into_internal_error() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let result: PyResult<()> = dispatch("dispatch_panic", || panic!("boom"));
             let err = result.expect_err("expected panic to map into PyErr");
             let ty = err.get_type(py);
@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn wrap_pyfunction_converts_errors_and_panics() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let err = wrap_pyfunction("wrap_error", || -> PyResult<()> {
                 Err(map_recorder_error(target!(
                     ErrorCode::TraceIncomplete,

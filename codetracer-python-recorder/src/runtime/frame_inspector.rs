@@ -4,16 +4,11 @@ use std::ptr;
 
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyMapping};
-use pyo3::{ffi, Py, PyErr};
+use pyo3::{ffi, PyErr};
 use recorder_errors::{enverr, ErrorCode};
 
 use crate::code_object::CodeObjectWrapper;
 use crate::ffi::map_recorder_error;
-
-extern "C" {
-    fn PyFrame_GetLocals(frame: *mut ffi::PyFrameObject) -> *mut ffi::PyObject;
-    fn PyFrame_GetGlobals(frame: *mut ffi::PyFrameObject) -> *mut ffi::PyObject;
-}
 
 /// Snapshot of the current frame including materialised locals and globals.
 #[derive(Debug)]
@@ -94,7 +89,7 @@ pub fn capture_frame<'py>(
                 "PyFrame_GetCode returned null"
             )));
         }
-        let frame_code: Py<PyAny> = unsafe { Py::from_owned_ptr(py, frame_code_ptr.cast()) };
+        let frame_code = unsafe { Bound::<PyAny>::from_owned_ptr(py, frame_code_ptr.cast()) };
         if frame_code.as_ptr() == target_code_ptr {
             break;
         }
@@ -120,7 +115,7 @@ pub fn capture_frame<'py>(
         }
     }
 
-    let locals_raw = unsafe { PyFrame_GetLocals(frame_ptr) };
+    let locals_raw = unsafe { ffi::PyFrame_GetLocals(frame_ptr) };
     if locals_raw.is_null() {
         unsafe {
             ffi::Py_DECREF(frame_ptr.cast());
@@ -131,14 +126,14 @@ pub fn capture_frame<'py>(
         )));
     }
     let locals_any = unsafe { Bound::<PyAny>::from_owned_ptr(py, locals_raw.cast()) };
-    let locals_mapping = locals_any.downcast::<PyMapping>().map_err(|_| {
+    let locals_mapping = locals_any.cast::<PyMapping>().map_err(|_| {
         map_recorder_error(enverr!(
             ErrorCode::FrameIntrospectionFailed,
             "Frame locals was not a mapping"
         ))
     })?;
 
-    let globals_raw = unsafe { PyFrame_GetGlobals(frame_ptr) };
+    let globals_raw = unsafe { ffi::PyFrame_GetGlobals(frame_ptr) };
     if globals_raw.is_null() {
         unsafe {
             ffi::Py_DECREF(frame_ptr.cast());
@@ -149,7 +144,7 @@ pub fn capture_frame<'py>(
         )));
     }
     let globals_any = unsafe { Bound::<PyAny>::from_owned_ptr(py, globals_raw.cast()) };
-    let globals_mapping = globals_any.downcast::<PyMapping>().map_err(|_| {
+    let globals_mapping = globals_any.cast::<PyMapping>().map_err(|_| {
         map_recorder_error(enverr!(
             ErrorCode::GlobalsIntrospectionFailed,
             "Frame globals was not a mapping"

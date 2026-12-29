@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn module_name_from_sys_path_uses_roots() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let tmp = tempdir().expect("tempdir");
             let pkg_dir = tmp.path().join("pkg");
             fs::create_dir_all(&pkg_dir).expect("create pkg");
@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn module_name_from_sys_path_treats_empty_entry_as_cwd() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             // `""` on sys.path means the current directory. Build the
             // package under the cwd so no other sys.path root matches it.
             let cwd = env::current_dir().expect("cwd");
@@ -434,7 +434,7 @@ mod tests {
 
     #[test]
     fn module_name_from_sys_path_skips_non_string_entries() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             // Python ignores sys.path entries that are not `str` ("Only
             // strings should be added to sys.path; all other data types are
             // ignored during import",
@@ -508,7 +508,7 @@ mod tests {
         // (https://docs.python.org/3/reference/import.html#path-entry-finders).
         // `/srv/app` is a string prefix of `/srv/application/...` but not a
         // directory above it, so it must not name the file `lication.tools.run`.
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let outside = Path::new("/srv/application/tools/run.py");
             let inside = Path::new("/srv/app/tools/run.py");
 
@@ -534,7 +534,7 @@ pub fn module_name_from_sys_path(py: Python<'_>, path: &Path) -> Option<String> 
     let absolute = normalise_to_posix(path)?;
     let sys = py.import("sys").ok()?;
     let sys_path_obj = sys.getattr("path").ok()?;
-    let sys_path = sys_path_obj.downcast::<PyList>().ok()?;
+    let sys_path = sys_path_obj.cast::<PyList>().ok()?;
 
     let cwd = env::current_dir()
         .ok()

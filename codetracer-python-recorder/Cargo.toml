@@ -21,7 +21,7 @@ integration-test = []
 default = ["extension-module"]
 
 [dependencies]
-pyo3 = { version = "0.25.1" }
+pyo3 = { version = "0.29.3" }
 codetracer_trace_types = { path = "../../codetracer-trace-format/codetracer_trace_types" }
 codetracer_trace_writer = { path = "../../codetracer-trace-format/codetracer_trace_writer" }
 codetracer_trace_writer_nim = { path = "../../codetracer-trace-format/codetracer_trace_writer_nim" }
@@ -41,7 +41,7 @@ recorder-errors = { version = "0.1.0", path = "crates/recorder-errors" }
 libc = "0.2"
 
 [dev-dependencies]
-pyo3 = { version = "0.25.1", features = ["auto-initialize"] }
+pyo3 = { version = "0.29.3", features = ["auto-initialize"] }
 tempfile = "3.10"
 codetracer_trace_reader = { path = "../../codetracer-trace-format/codetracer_trace_reader" }
 criterion = { version = "0.5", features = ["html_reports"] }

@@ -57,7 +57,7 @@ pub fn encode_value<'py>(
         };
     }
 
-    if let Ok(tuple) = value.downcast::<PyTuple>() {
+    if let Ok(tuple) = value.cast::<PyTuple>() {
         let mut elements = Vec::with_capacity(tuple.len());
         for item in tuple.iter() {
             elements.push(encode_value(py, writer, &item));
@@ -69,7 +69,7 @@ pub fn encode_value<'py>(
         };
     }
 
-    if let Ok(list) = value.downcast::<PyList>() {
+    if let Ok(list) = value.cast::<PyList>() {
         let mut elements = Vec::with_capacity(list.len());
         for item in list.iter() {
             elements.push(encode_value(py, writer, &item));
@@ -82,13 +82,13 @@ pub fn encode_value<'py>(
         };
     }
 
-    if let Ok(dict) = value.downcast::<PyDict>() {
+    if let Ok(dict) = value.cast::<PyDict>() {
         let seq_ty = TraceWriter::ensure_type_id(writer, TypeKind::Seq, "Dict");
         let tuple_ty = TraceWriter::ensure_type_id(writer, TypeKind::Tuple, "Tuple");
         let str_ty = TraceWriter::ensure_type_id(writer, TypeKind::String, "String");
         let mut elements = Vec::with_capacity(dict.len());
         for pair in dict.items().iter() {
-            if let Ok(pair_tuple) = pair.downcast::<PyTuple>() {
+            if let Ok(pair_tuple) = pair.cast::<PyTuple>() {
                 if pair_tuple.len() == 2 {
                     let key = pair_tuple.get_item(0).unwrap();
                     let value = pair_tuple.get_item(1).unwrap();
@@ -235,7 +235,7 @@ fn encode_streaming_recursive<'py>(
         return;
     }
 
-    if let Ok(tuple) = value.downcast::<PyTuple>() {
+    if let Ok(tuple) = value.cast::<PyTuple>() {
         let ty = TraceWriter::ensure_type_id(writer, TypeKind::Tuple, "Tuple");
         encoder.begin_tuple(ty, tuple.len());
         for item in tuple.iter() {
@@ -246,7 +246,7 @@ fn encode_streaming_recursive<'py>(
         return;
     }
 
-    if let Ok(list) = value.downcast::<PyList>() {
+    if let Ok(list) = value.cast::<PyList>() {
         let ty = TraceWriter::ensure_type_id(writer, TypeKind::Seq, "List");
         encoder.begin_sequence(ty, list.len());
         for item in list.iter() {
@@ -257,7 +257,7 @@ fn encode_streaming_recursive<'py>(
         return;
     }
 
-    if let Ok(dict) = value.downcast::<PyDict>() {
+    if let Ok(dict) = value.cast::<PyDict>() {
         let seq_ty = TraceWriter::ensure_type_id(writer, TypeKind::Seq, "Dict");
         let tuple_ty = TraceWriter::ensure_type_id(writer, TypeKind::Tuple, "Tuple");
         let str_ty = TraceWriter::ensure_type_id(writer, TypeKind::String, "String");
@@ -266,7 +266,7 @@ fn encode_streaming_recursive<'py>(
         // tree-based encoder's representation for backward compatibility.
         encoder.begin_sequence(seq_ty, dict.len());
         for pair in dict.items().iter() {
-            if let Ok(pair_tuple) = pair.downcast::<PyTuple>() {
+            if let Ok(pair_tuple) = pair.cast::<PyTuple>() {
                 if pair_tuple.len() == 2 {
                     let key = pair_tuple.get_item(0).unwrap();
                     let val = pair_tuple.get_item(1).unwrap();

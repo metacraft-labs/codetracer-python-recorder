@@ -44,8 +44,10 @@ impl ToolIdArg {
     }
 }
 
-impl<'py> FromPyObject<'py> for ToolIdArg {
-    fn extract_bound(ob: &Bound<'py, PyAny>) -> PyResult<Self> {
+impl<'py> FromPyObject<'_, 'py> for ToolIdArg {
+    type Error = PyErr;
+
+    fn extract(ob: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
         // `bool` is a subclass of `int`; reject it so `True` does not pin id 1.
         if ob.is_instance_of::<PyBool>() {
             return Err(PyTypeError::new_err(
@@ -138,7 +140,7 @@ pub fn py_configure_policy_from_env() -> PyResult<()> {
 }
 
 #[pyfunction(name = "policy_snapshot")]
-pub fn py_policy_snapshot(py: Python<'_>) -> PyResult<PyObject> {
+pub fn py_policy_snapshot(py: Python<'_>) -> PyResult<Py<PyAny>> {
     let snapshot = policy_snapshot();
     let dict = PyDict::new(py);
     dict.set_item(
@@ -241,7 +243,7 @@ mod tests {
         )
         .expect_err("invalid variant should error");
         // Ensure the error maps through map_recorder_error by checking the display text.
-        let message = Python::with_gil(|py| err.value(py).to_string());
+        let message = Python::attach(|py| err.value(py).to_string());
         assert!(
             message.contains("invalid on_recorder_error value"),
             "unexpected error message: {message}"
@@ -254,7 +256,7 @@ mod tests {
         reset_policy_for_tests();
         let _guard = EnvGuard::new();
         std::env::set_var(super::super::env::ENV_REQUIRE_TRACE, "maybe");
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let err = py_configure_policy_from_env().expect_err("invalid env should error");
             let message = err.value(py).to_string();
             assert!(
@@ -283,9 +285,9 @@ mod tests {
         )
         .expect("configure policy");
 
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let obj = py_policy_snapshot(py).expect("snapshot dict");
-            let dict = obj.bind(py).downcast::<PyDict>().expect("dict");
+            let dict = obj.bind(py).cast::<PyDict>().expect("dict");
 
             assert!(
                 dict.contains("on_recorder_error")
@@ -306,10 +308,13 @@ mod tests {
     }
 
     /// Read `key` from a snapshot dict as `T`, failing loudly if absent.
-    fn item<'py, T: FromPyObject<'py>>(dict: &Bound<'py, PyDict>, key: &str) -> T {
+    fn item<'py, T: FromPyObjectOwned<'py>>(dict: &Bound<'py, PyDict>, key: &str) -> T {
         let value = dict.get_item(key).expect("get_item");
         assert!(value.is_some(), "snapshot is missing {key}");
-        let extracted = value.expect("checked above").extract::<T>();
+        let extracted = value
+            .expect("checked above")
+            .extract::<T>()
+            .map_err(Into::<PyErr>::into);
         assert!(extracted.is_ok(), "snapshot {key} has the wrong type");
         extracted.expect("checked above")
     }
@@ -334,9 +339,9 @@ mod tests {
         )
         .expect("configure policy");
 
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let obj = py_policy_snapshot(py).expect("snapshot dict");
-            let dict = obj.bind(py).downcast::<PyDict>().expect("dict");
+            let dict = obj.bind(py).cast::<PyDict>().expect("dict");
             assert_eq!(item::<String>(dict, "on_recorder_error"), "disable");
             assert!(item::<bool>(dict, "require_trace"));
             assert!(!item::<bool>(dict, "keep_partial_trace"));
@@ -356,7 +361,7 @@ mod tests {
                 .get_item("io_capture")
                 .expect("get_item")
                 .expect("io_capture present");
-            let io = io.downcast::<PyDict>().expect("io_capture dict");
+            let io = io.cast::<PyDict>().expect("io_capture dict");
             assert!(item::<bool>(io, "line_proxies"));
             assert!(!item::<bool>(io, "fd_fallback"));
         });
@@ -376,9 +381,9 @@ mod tests {
             ToolIdArg::auto(),
         )
         .expect("configure policy");
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let obj = py_policy_snapshot(py).expect("snapshot dict");
-            let dict = obj.bind(py).downcast::<PyDict>().expect("dict");
+            let dict = obj.bind(py).cast::<PyDict>().expect("dict");
             assert_eq!(item::<String>(dict, "on_recorder_error"), "abort");
             assert!(!item::<bool>(dict, "require_trace"));
             assert!(item::<bool>(dict, "keep_partial_trace"));
@@ -390,7 +395,7 @@ mod tests {
                 .get_item("io_capture")
                 .expect("get_item")
                 .expect("io_capture present");
-            let io = io.downcast::<PyDict>().expect("io_capture dict");
+            let io = io.cast::<PyDict>().expect("io_capture dict");
             assert!(item::<bool>(io, "line_proxies"));
             assert!(item::<bool>(io, "fd_fallback"));
         });
@@ -433,9 +438,9 @@ mod tests {
         let snap = policy_snapshot();
         assert_eq!(snap.log_level, None);
         assert_eq!(snap.log_file, None);
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let obj = py_policy_snapshot(py).expect("snapshot dict");
-            let dict = obj.bind(py).downcast::<PyDict>().expect("dict");
+            let dict = obj.bind(py).cast::<PyDict>().expect("dict");
             assert!(item::<Option<String>>(dict, "log_level").is_none());
             assert!(item::<Option<String>>(dict, "log_file").is_none());
         });
@@ -475,7 +480,7 @@ mod tests {
             ToolIdArg::Text("debugger".into()),
         ] {
             let err = configure_tool_id(Some(bad.clone())).expect_err("must reject");
-            let message = Python::with_gil(|py| err.value(py).to_string());
+            let message = Python::attach(|py| err.value(py).to_string());
             assert!(message.contains("monitoring_tool_id"), "{bad:?}: {message}");
         }
         assert_eq!(policy_snapshot().monitoring_tool_id, None);

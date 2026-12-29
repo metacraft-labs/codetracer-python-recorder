@@ -296,7 +296,7 @@ pub fn record_visible_scope_streaming(
     mut telemetry: Option<&mut ValueFilterStats>,
 ) {
     for (key, value) in snapshot.locals().iter() {
-        let name = match key.downcast::<PyString>() {
+        let name = match key.cast::<PyString>() {
             Ok(pystr) => match pystr.to_str() {
                 Ok(raw) => raw.to_owned(),
                 Err(_) => continue,
@@ -325,7 +325,7 @@ pub fn record_visible_scope_streaming(
 
     if let Some(globals_dict) = snapshot.globals() {
         for (key, value) in globals_dict.iter() {
-            let name = match key.downcast::<PyString>() {
+            let name = match key.cast::<PyString>() {
                 Ok(pystr) => match pystr.to_str() {
                     Ok(raw) => raw,
                     Err(_) => continue,
@@ -398,7 +398,7 @@ pub fn record_visible_scope(
     mut telemetry: Option<&mut ValueFilterStats>,
 ) {
     for (key, value) in snapshot.locals().iter() {
-        let name = match key.downcast::<PyString>() {
+        let name = match key.cast::<PyString>() {
             Ok(pystr) => match pystr.to_str() {
                 Ok(raw) => raw.to_owned(),
                 Err(_) => continue,
@@ -426,7 +426,7 @@ pub fn record_visible_scope(
 
     if let Some(globals_dict) = snapshot.globals() {
         for (key, value) in globals_dict.iter() {
-            let name = match key.downcast::<PyString>() {
+            let name = match key.cast::<PyString>() {
                 Ok(pystr) => match pystr.to_str() {
                     Ok(raw) => raw,
                     Err(_) => continue,

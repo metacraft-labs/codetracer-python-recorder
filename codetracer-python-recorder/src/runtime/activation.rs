@@ -132,7 +132,7 @@ mod tests {
         let code: Bound<'_, PyCode> = func
             .getattr("__code__")
             .expect("__code__")
-            .downcast_into()
+            .cast_into()
             .expect("code");
         CodeObjectWrapper::new(py, &code)
     }
@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn remains_inactive_until_activation_code_runs() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let target = abs_path("target.py");
             let code = build_code(py, "target", target.to_str().expect("path is utf-8"));
             let mut controller = ActivationController::new(Some(&target));
@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn ignores_non_matching_code_objects() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let code = build_code(
                 py,
                 "other",
@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn deactivates_after_activation_return() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let target = abs_path("target.py");
             let code = build_code(py, "target", target.to_str().expect("path is utf-8"));
             let mut controller = ActivationController::new(Some(&target));
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn suspension_keeps_tracing_active() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let target = abs_path("target.py");
             let code = build_code(py, "target", target.to_str().expect("path is utf-8"));
             let mut controller = ActivationController::new(Some(&target));

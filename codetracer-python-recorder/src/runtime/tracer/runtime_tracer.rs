@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn skips_synthetic_filename_events() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let mut tracer = RuntimeTracer::new(
                 "test.py",
                 &[],
@@ -578,7 +578,7 @@ mod tests {
             let binding = compile_fn
                 .call1(("pass", "<string>", "exec"))
                 .expect("compile code object");
-            let code_obj = binding.downcast::<PyCode>().expect("downcast code object");
+            let code_obj = binding.cast::<PyCode>().expect("downcast code object");
             let wrapper = CodeObjectWrapper::new(py, &code_obj);
             assert_eq!(
                 tracer.should_trace_code(py, &wrapper),
@@ -624,7 +624,7 @@ finally:
 
     #[test]
     fn records_return_values_and_deactivates_activation() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             ensure_test_module(py);
             let tmp = tempfile::tempdir().expect("create temp dir");
             let script_path = tmp.path().join("activation_script.py");
@@ -681,7 +681,7 @@ result = compute()\n"
 
     #[test]
     fn line_snapshot_store_tracks_last_step() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             ensure_test_module(py);
             let tmp = tempfile::tempdir().expect("create temp dir");
             let script_path = tmp.path().join("snapshot_script.py");
@@ -742,7 +742,7 @@ result = compute()\n"
 
     #[test]
     fn io_capture_records_python_and_native_output() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             reset_policy(py);
             policy::configure_policy_py(
                 Some("abort"),
@@ -836,7 +836,7 @@ result = compute()\n"
     #[cfg(unix)]
     #[test]
     fn fd_mirror_captures_os_write_payloads() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             reset_policy(py);
             policy::configure_policy_py(
                 Some("abort"),
@@ -947,7 +947,7 @@ result = compute()\n"
     #[cfg(unix)]
     #[test]
     fn fd_mirror_disabled_does_not_capture_os_write() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             reset_policy(py);
             policy::configure_policy_py(
                 Some("abort"),
@@ -1236,7 +1236,7 @@ def start_call():
     }
 
     fn run_traced_script(body: &str) -> Vec<Snapshot> {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let mut tracer = RuntimeTracer::new(
                 "test.py",
                 &[],
@@ -1290,7 +1290,7 @@ def start_call():
 
     #[test]
     fn trace_filter_redacts_values() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             ensure_test_module(py);
 
             let project = tempfile::tempdir().expect("project dir");
@@ -1461,7 +1461,7 @@ sensitive("s3cr3t")
 
     #[test]
     fn module_import_records_module_name() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let project = tempfile::tempdir().expect("project dir");
             let pkg_root = project.path().join("lib");
             let pkg_dir = pkg_root.join("my_pkg");
@@ -1493,7 +1493,7 @@ sensitive("s3cr3t")
                     "exec",
                 ))
                 .expect("compile module code")
-                .downcast_into()
+                .cast_into()
                 .expect("PyCode");
 
             let wrapper = CodeObjectWrapper::new(py, &code_obj);
@@ -1579,7 +1579,7 @@ sensitive("s3cr3t")
             .expect("compile builtin")
             .call1((source.as_str(), filename.as_str(), "exec"))
             .expect("compile module")
-            .downcast_into()
+            .cast_into()
             .expect("PyCode");
         let globals = PyDict::new(py);
         globals
@@ -1653,7 +1653,7 @@ sensitive("s3cr3t")
     /// cached module stays `my_pkg.mod` and `secret` is recorded verbatim.
     #[test]
     fn module_name_from_globals_policy_gates_hint_for_filtering() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let enabled = observe_globals_hint_policy(py, true);
             assert_eq!(
                 enabled.cached_module, "spoofed.name",
@@ -1722,7 +1722,7 @@ sensitive("s3cr3t")
 
     #[test]
     fn user_drop_default_overrides_builtin_allowance() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             ensure_test_module(py);
 
             let project = tempfile::tempdir().expect("project dir");
@@ -1807,7 +1807,7 @@ dropper()
     /// redacted, while `public` is recorded verbatim.
     #[test]
     fn user_allow_default_keeps_builtin_redaction() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             ensure_test_module(py);
 
             let project = tempfile::tempdir().expect("project dir");
@@ -1889,7 +1889,7 @@ allower()
 
     #[test]
     fn drop_filters_keep_call_return_pairs_balanced() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             ensure_test_module(py);
 
             let project = tempfile::tempdir().expect("project dir");
@@ -1969,7 +1969,7 @@ initializer("omega")
 
     #[test]
     fn finish_emits_toplevel_return_with_exit_code() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             reset_policy(py);
 
             let script_dir = tempfile::tempdir().expect("script dir");
@@ -2041,7 +2041,7 @@ initializer("omega")
 
     #[test]
     fn trace_filter_provenance_is_recorded_in_meta_dat() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             reset_policy(py);
             ensure_test_module(py);
 
@@ -2174,7 +2174,7 @@ sensitive("s3cr3t")
     /// or an import as much as for the activation script.
     #[test]
     fn every_column_aware_path_record_carries_its_source_line_table() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             reset_policy(py);
             ensure_test_module(py);
 
@@ -2304,7 +2304,7 @@ snapshot()
     /// is recorded at column 1024.
     #[test]
     fn an_unreadable_source_gets_the_conventional_table_and_clamped_columns() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             reset_policy(py);
             ensure_test_module(py);
 
@@ -2431,7 +2431,7 @@ snapshot()
     /// zero.
     #[test]
     fn an_empty_module_is_registered_with_one_position() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             reset_policy(py);
             ensure_test_module(py);
 
@@ -2542,7 +2542,7 @@ snapshot()
     /// mention and refuses a different one later.
     #[test]
     fn a_file_first_named_by_output_keeps_its_real_line_table() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             reset_policy(py);
             policy::configure_policy_py(
                 None,
@@ -2621,7 +2621,7 @@ exec = "trace"
     /// Python gives its code are one file, with one `paths.dat` record.
     #[test]
     fn a_relative_program_path_and_its_code_filename_are_one_path() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             reset_policy(py);
             let project = tempfile::tempdir().expect("project dir");
             let root = project.path();
@@ -3095,7 +3095,7 @@ snapshot()
 
     #[test]
     fn finish_enforces_require_trace_policy() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             policy::configure_policy_py(
                 Some("abort"),
                 Some(true),
@@ -3187,7 +3187,7 @@ snapshot()
 
     #[test]
     fn finish_removes_partial_outputs_when_policy_forbids_keep() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             reset_policy(py);
 
             let (_script_dir, outputs_dir, mut tracer) = failed_ctfs_recording();
@@ -3204,7 +3204,7 @@ snapshot()
 
     #[test]
     fn finish_keeps_partial_outputs_when_policy_allows() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             policy::configure_policy_py(
                 Some("abort"),
                 Some(false),
@@ -3294,7 +3294,7 @@ snapshot()
     /// the simplified snapshots — needed so the M15 tests can inspect
     /// `Assignment`, `BindVariable`, and the column on `StepRecord`.
     fn run_traced_script_events(body: &str) -> Vec<TraceLowLevelEvent> {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let mut tracer = RuntimeTracer::new(
                 "test.py",
                 &[],

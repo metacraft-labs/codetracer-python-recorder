@@ -1,8 +1,8 @@
 use crate::runtime::io_capture::events::{IoOperation, IoStream, ProxyEvent, ProxySink};
 use crate::runtime::io_capture::fd_mirror::{LedgerTicket, MirrorLedgers};
+use pyo3::call::PyCallArgs;
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyAnyMethods, PyList, PyTuple};
-use pyo3::IntoPyObject;
+use pyo3::types::{PyAny, PyAnyMethods, PyList};
 use std::sync::Arc;
 use std::thread::{self, ThreadId};
 use std::time::Instant;
@@ -72,7 +72,7 @@ pub(crate) fn exit_reentrancy_guard(entered: bool) {
 
 #[allow(dead_code)]
 pub(crate) struct OutputProxy {
-    pub(crate) original: PyObject,
+    pub(crate) original: Py<PyAny>,
     sink: Arc<dyn ProxySink>,
     stream: IoStream,
     ledgers: Option<MirrorLedgers>,
@@ -80,7 +80,7 @@ pub(crate) struct OutputProxy {
 
 impl OutputProxy {
     pub(crate) fn new(
-        original: PyObject,
+        original: Py<PyAny>,
         sink: Arc<dyn ProxySink>,
         stream: IoStream,
         ledgers: Option<MirrorLedgers>,
@@ -126,7 +126,7 @@ impl OutputProxy {
         operation: IoOperation,
     ) -> PyResult<Py<PyAny>>
     where
-        A: IntoPyObject<'py, Target = PyTuple>,
+        A: PyCallArgs<'py>,
     {
         let entered = enter_reentrancy_guard();
         let mut ticket: Option<LedgerTicket> = None;
@@ -161,7 +161,7 @@ impl OutputProxy {
         args: A,
     ) -> PyResult<Py<PyAny>>
     where
-        A: IntoPyObject<'py, Target = PyTuple>,
+        A: PyCallArgs<'py>,
     {
         self.original
             .call_method1(py, method, args)
@@ -206,7 +206,7 @@ impl OutputProxy {
         self.passthrough(py, "close", ())
     }
 
-    pub(crate) fn getattr(&self, py: Python<'_>, name: &str) -> PyResult<PyObject> {
+    pub(crate) fn getattr(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         self.original.bind(py).getattr(name).map(|obj| obj.unbind())
     }
 }

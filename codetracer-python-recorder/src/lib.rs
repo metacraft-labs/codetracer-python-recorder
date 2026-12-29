@@ -48,7 +48,9 @@ pub use crate::markers::{
     ensure_marker_id, mark_correlation, mark_correlation_by_id, mark_span_coverage,
 };
 
+use pyo3::exceptions::PyImportError;
 use pyo3::prelude::*;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 #[pyfunction]
 fn managed_upload_materialized_trace(trace_dir: String) -> PyResult<String> {
@@ -177,9 +179,29 @@ mod shared_trace_storage_adapter_tests {
     }
 }
 
+/// Refuse to load in a second interpreter of the process: the recorder keeps its
+/// session and its exception types in statics, which interpreters must not share.
+fn require_single_interpreter(py: Python<'_>) -> PyResult<()> {
+    static LOADED_IN: AtomicI64 = AtomicI64::new(-1);
+    let current =
+        unsafe { pyo3::ffi::PyInterpreterState_GetID(pyo3::ffi::PyInterpreterState_Get()) };
+    if current < 0 {
+        return Err(PyErr::fetch(py));
+    }
+    match LOADED_IN.compare_exchange(-1, current, Ordering::SeqCst, Ordering::SeqCst) {
+        Err(first) if first != current => Err(PyImportError::new_err(
+            "codetracer_python_recorder is already loaded in another interpreter of this process",
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Python module definition.
-#[pymodule]
-fn codetracer_python_recorder(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+// The recorder relies on the GIL, so a free-threaded interpreter turns it on
+// when it imports this module.
+#[pymodule(gil_used = true)]
+fn codetracer_python_recorder(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+    require_single_interpreter(py)?;
     // Initialize logging on import so users see logs without extra setup.
     // Respect RUST_LOG if present; otherwise keep our crate quiet unless warnings/errors occur.
     logging::init_rust_logging_with_default("codetracer_python_recorder=warn");

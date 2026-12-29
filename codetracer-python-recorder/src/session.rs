@@ -45,7 +45,7 @@ pub fn start_tracing(
         let filter_paths: Option<Vec<PathBuf>> =
             trace_filter.map(|items| items.into_iter().map(PathBuf::from).collect());
 
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let bootstrap = TraceSessionBootstrap::prepare_with_framework(
                 py,
                 Path::new(path),
@@ -89,7 +89,7 @@ pub fn start_tracing(
 #[pyfunction(signature = (exit_code=None))]
 pub fn stop_tracing(exit_code: Option<i32>) -> PyResult<()> {
     ffi::wrap_pyfunction("stop_tracing", || {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             update_exit_status(py, exit_code)?;
             // Uninstall triggers finish() on tracer implementation.
             uninstall_tracer(py)?;
@@ -125,6 +125,6 @@ pub fn is_tracing() -> PyResult<bool> {
 #[pyfunction]
 pub fn flush_tracing() -> PyResult<()> {
     ffi::wrap_pyfunction("flush_tracing", || {
-        Python::with_gil(|py| flush_installed_tracer(py))
+        Python::attach(|py| flush_installed_tracer(py))
     })
 }

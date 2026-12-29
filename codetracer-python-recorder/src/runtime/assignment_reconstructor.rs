@@ -313,7 +313,7 @@ fn classify_argval(py: Python<'_>, argval: &Bound<'_, PyAny>) -> ArgValKind {
     // Some opcodes (LOAD_GLOBAL with the NULL flag in 3.11+) wrap the name
     // in a tuple `(push_null: bool, name: str)`. Pull the string out so
     // we can still recognise the underlying identifier.
-    if let Ok(tup) = argval.downcast::<PyTuple>() {
+    if let Ok(tup) = argval.cast::<PyTuple>() {
         for item in tup.iter() {
             if let Ok(s) = item.extract::<String>() {
                 return ArgValKind::Name(s);

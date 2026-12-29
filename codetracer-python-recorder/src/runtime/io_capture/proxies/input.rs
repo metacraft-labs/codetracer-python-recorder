@@ -9,12 +9,12 @@ use std::sync::Arc;
 
 #[pyclass(module = "codetracer_python_recorder.runtime")]
 pub struct LineAwareStdin {
-    original: PyObject,
+    original: Py<PyAny>,
     sink: Arc<dyn ProxySink>,
 }
 
 impl LineAwareStdin {
-    pub fn new(original: PyObject, sink: Arc<dyn ProxySink>) -> Self {
+    pub fn new(original: Py<PyAny>, sink: Arc<dyn ProxySink>) -> Self {
         Self { original, sink }
     }
 
@@ -145,7 +145,7 @@ impl LineAwareStdin {
         }
     }
 
-    fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<PyObject> {
+    fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         self.original.bind(py).getattr(name).map(|obj| obj.unbind())
     }
 }

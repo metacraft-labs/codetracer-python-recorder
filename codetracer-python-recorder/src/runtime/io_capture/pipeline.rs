@@ -103,7 +103,7 @@ impl IoCapturePipeline {
 
 impl Drop for IoCapturePipeline {
     fn drop(&mut self) {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             self.uninstall(py);
         });
     }

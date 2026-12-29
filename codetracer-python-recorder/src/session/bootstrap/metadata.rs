@@ -83,7 +83,7 @@ pub mod tests {
 
     #[test]
     fn collects_program_and_args() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let metadata = with_sys_argv(
                 py,
                 ProgramArgs::new(["/tmp/prog.py", "--flag", "value"]),
@@ -100,7 +100,7 @@ pub mod tests {
 
     #[test]
     fn defaults_to_unknown_program() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let metadata = with_sys_argv(py, ProgramArgs::empty(), || collect_program_metadata(py))
                 .expect("metadata");
             assert_eq!(metadata.program, "<unknown>");

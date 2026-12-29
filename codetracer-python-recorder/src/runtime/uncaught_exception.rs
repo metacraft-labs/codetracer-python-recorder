@@ -174,7 +174,7 @@ mod tests {
     /// Run `body` (which must leave the caught exception in `exc`) and
     /// describe that exception.
     fn describe(body: &str) -> UncaughtException {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let globals = PyDict::new(py);
             let code = CString::new(body).expect("no NUL in test source");
             py.run(code.as_c_str(), Some(&globals), None)

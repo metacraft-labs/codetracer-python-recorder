@@ -88,10 +88,10 @@ pub(super) fn try_lock_global(
         // The holder usually needs only a GIL hand-off to finish, so yield
         // first and back off to short sleeps only if it takes longer.
         if attempt < 16 {
-            py.allow_threads(std::thread::yield_now);
+            py.detach(std::thread::yield_now);
         } else {
             let backoff = Duration::from_micros(20 << (attempt - 16).min(6));
-            py.allow_threads(|| std::thread::sleep(backoff));
+            py.detach(|| std::thread::sleep(backoff));
         }
         attempt = attempt.saturating_add(1);
     }

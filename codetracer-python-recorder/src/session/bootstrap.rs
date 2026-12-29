@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn prepare_bootstrap_populates_fields_and_creates_directory() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let tmp = tempdir().expect("tempdir");
             let trace_dir = tmp.path().join("out");
             let activation = tmp.path().join("entry.py");
@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn prepare_bootstrap_applies_builtin_trace_filter() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let tmp = tempdir().expect("tempdir");
             let trace_dir = tmp.path().join("out");
             let script_path = tmp.path().join("app.py");
@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn prepare_bootstrap_loads_default_trace_filter() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let project = tempdir().expect("project");
             let project_root = project.path();
             let trace_dir = project_root.join("out");
@@ -209,7 +209,7 @@ mod tests {
 
     #[test]
     fn prepare_bootstrap_merges_explicit_trace_filters() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let project = tempdir().expect("project");
             let project_root = project.path();
             let trace_dir = project_root.join("out");

@@ -111,7 +111,7 @@ mod tests {
 
     #[test]
     fn sink_batches_until_newline_flushes() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let collector: Arc<ChunkRecorder> = Arc::new(ChunkRecorder::default());
             let snapshots = Arc::new(LineSnapshotStore::new());
             let sink = IoEventSink::new(collector.clone(), snapshots);
@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn sink_flushes_on_time_gap() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let collector: Arc<ChunkRecorder> = Arc::new(ChunkRecorder::default());
             let snapshots = Arc::new(LineSnapshotStore::new());
             let sink = IoEventSink::new(collector.clone(), snapshots);
@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn sink_flushes_on_explicit_flush() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let collector: Arc<ChunkRecorder> = Arc::new(ChunkRecorder::default());
             let snapshots = Arc::new(LineSnapshotStore::new());
             let sink = IoEventSink::new(collector.clone(), snapshots);
@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn flush_before_step_uses_custom_time_source() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let collector: Arc<ChunkRecorder> = Arc::new(ChunkRecorder::default());
             let snapshots = Arc::new(LineSnapshotStore::new());
             let fixed = Instant::now() + Duration::from_secs(5);
@@ -320,7 +320,7 @@ mod tests {
 
     #[test]
     fn flush_all_drains_both_streams_of_every_thread() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let collector: Arc<ChunkRecorder> = Arc::new(ChunkRecorder::default());
             let sink = new_sink(&collector);
             let main = thread::current().id();
@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn flush_before_step_drains_stderr_and_only_the_stepping_thread() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let collector: Arc<ChunkRecorder> = Arc::new(ChunkRecorder::default());
             let sink = new_sink(&collector);
             let main = thread::current().id();
@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn stdin_reads_are_emitted_immediately_as_input_chunks() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let collector: Arc<ChunkRecorder> = Arc::new(ChunkRecorder::default());
             let sink = new_sink(&collector);
             let thread_id = thread::current().id();
@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn writelines_is_batched_like_write() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let collector: Arc<ChunkRecorder> = Arc::new(ChunkRecorder::default());
             let sink = new_sink(&collector);
             let thread_id = thread::current().id();
@@ -473,7 +473,7 @@ mod tests {
 
     #[test]
     fn time_split_happens_at_five_milliseconds_and_keeps_the_batch_timestamp() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let collector: Arc<ChunkRecorder> = Arc::new(ChunkRecorder::default());
             let sink = new_sink(&collector);
             let thread_id = thread::current().id();
@@ -507,7 +507,7 @@ mod tests {
 
     #[test]
     fn empty_writes_neither_emit_nor_extend_the_batch_window() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let collector: Arc<ChunkRecorder> = Arc::new(ChunkRecorder::default());
             let sink = new_sink(&collector);
             let thread_id = thread::current().id();
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn batch_keeps_location_known_from_an_earlier_write() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let collector: Arc<ChunkRecorder> = Arc::new(ChunkRecorder::default());
             let sink = new_sink(&collector);
             let thread_id = thread::current().id();
@@ -594,7 +594,7 @@ mod tests {
 
     #[test]
     fn enrich_fills_only_the_missing_location_fields_from_the_line_snapshot() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let snapshots = Arc::new(LineSnapshotStore::new());
             let thread_id = thread::current().id();
             let snapshot_frame = crate::runtime::line_snapshots::FrameId::from_raw(7);
@@ -635,7 +635,7 @@ mod tests {
 
     #[test]
     fn enrich_drops_events_while_capture_is_muted() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let enricher = EventEnricher::new(Arc::new(LineSnapshotStore::new()));
             let thread_id = thread::current().id();
             let event = make_write_event(
@@ -691,7 +691,7 @@ mod tests {
 
     #[test]
     fn enrich_takes_a_missing_line_from_the_calling_python_frame() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             // No line snapshot for this thread: the stack is the only source.
             let enricher = Arc::new(EventEnricher::new(Arc::new(LineSnapshotStore::new())));
             let mut event = make_write_event(
@@ -715,7 +715,7 @@ mod tests {
 
     #[test]
     fn enrich_takes_a_missing_path_from_the_calling_python_frame() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let enricher = Arc::new(EventEnricher::new(Arc::new(LineSnapshotStore::new())));
             let mut event = make_write_event(
                 thread::current().id(),

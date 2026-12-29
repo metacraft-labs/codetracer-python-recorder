@@ -10,9 +10,9 @@ pub struct IoStreamProxies {
     _stdout_proxy: Py<LineAwareStdout>,
     _stderr_proxy: Py<LineAwareStderr>,
     _stdin_proxy: Py<LineAwareStdin>,
-    original_stdout: PyObject,
-    original_stderr: PyObject,
-    original_stdin: PyObject,
+    original_stdout: Py<PyAny>,
+    original_stderr: Py<PyAny>,
+    original_stdin: Py<PyAny>,
     installed: bool,
 }
 
@@ -71,7 +71,7 @@ impl IoStreamProxies {
 
 impl Drop for IoStreamProxies {
     fn drop(&mut self) {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             if let Err(err) = self.uninstall(py) {
                 err.print(py);
             }
@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn stdout_write_is_captured() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let sink = Arc::new(RecordingSink::new());
             with_string_io(py, sink.clone(), |_| {
                 let code = CString::new("print('hello', end='')").expect("CString");
@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn stderr_write_is_captured() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let sink = Arc::new(RecordingSink::new());
             with_string_io(py, sink.clone(), |_| {
                 let code = CString::new("import sys\nsys.stderr.write('oops')").expect("CString");
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn stdin_read_is_captured() {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let sink = Arc::new(RecordingSink::new());
             with_string_io(py, sink.clone(), |_| {
                 let code = CString::new("import sys\n_ = sys.stdin.readline()").expect("CString");
@@ -210,7 +210,7 @@ mod tests {
             }
         }
 
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let sink = Arc::new(Reentrant::default());
             with_string_io(py, sink.clone(), |_| {
                 let code = CString::new("print('loop')").expect("CString");

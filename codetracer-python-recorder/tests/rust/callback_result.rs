@@ -51,7 +51,7 @@ impl Tracer for DisableLineTracer {
 
 #[test]
 fn local_line_event_can_be_disabled() {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         TARGET_LINE_HITS.store(0, Ordering::SeqCst);
         // A previous test in this binary may have left a tool id registered.
         uninstall_tracer(py).ok();
@@ -100,7 +100,7 @@ impl Tracer for FailingRaiseTracer {
 
 #[test]
 fn nonlocal_callback_error_still_propagates() {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         uninstall_tracer(py).ok();
         install_tracer(py, Box::new(FailingRaiseTracer)).expect("install raise tracer");
 
