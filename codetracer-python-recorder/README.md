@@ -8,7 +8,7 @@ recording without shipping an additional interpreter.
 ## Installation
 
 `codetracer-python-recorder` publishes binary wheels for CPython 3.12 and 3.13 on
-Linux (manylinux2014 `x86_64`/`aarch64`), macOS 11+ universal2 (`arm64` + `x86_64`),
+Linux (manylinux2014 `x86_64`/`aarch64`), macOS 11+ (`arm64` and `x86_64`),
 and Windows 10+ (`win_amd64`). Install the package into the interpreter you plan to
 trace:
 
@@ -16,8 +16,9 @@ trace:
 python -m pip install codetracer-python-recorder
 ```
 
-Source distributions are available for audit and custom builds; maturin and a Rust
-toolchain are required when building from source.
+No source distribution is published. To build the package yourself, check out
+`codetracer-trace-format` and `codetracer-trace-format-nim` beside this repository
+and use its development shell.
 
 ## Command-line entry point
 
@@ -35,14 +36,14 @@ python -m codetracer_python_recorder \
 
 - `--out-dir` / `-o` (default: `./trace-out`, or the value of
   `CODETRACER_PYTHON_RECORDER_OUT_DIR` when set) – directory that will receive
-  the canonical CTFS trace bundle (`trace.ct`, `trace_metadata.json`, and
-  `trace_paths.json`). Per
+  the recording, one `.ct` container named after the program (`main.ct` for
+  `main.py`). Per
   [`Recorder-CLI-Conventions.md`](../../codetracer-specs/Recorder-CLI-Conventions.md)
   §4 the recorder is **CTFS-only** — it does not accept a `--format` flag and
   does not read a `CODETRACER_FORMAT` environment variable. To convert the
   recorded CTFS trace to JSON or text for inspection or golden snapshot
   fixtures, run [`ct print`](../../codetracer-trace-format-nim/) (shipped
-  with `codetracer-trace-format-nim`) on the produced `trace.ct`.
+  with `codetracer-trace-format-nim`) on the produced `.ct` file.
 - `--version` / `-V` – print the recorder version and exit.
 - `--activation-path` – optional gate that postpones tracing until the interpreter
   executes this file (defaults to the target script).
@@ -93,10 +94,10 @@ to `ct print` from
 
 ```bash
 # Render the events as line-delimited JSON
-ct-print --json ./trace-out/trace.ct
+ct-print --json ./trace-out/main.ct
 
 # Or print a one-line summary
-ct-print --summary ./trace-out/trace.ct
+ct-print --summary ./trace-out/main.ct
 ```
 
 This split between recording (CTFS) and conversion (`ct print`) is the
@@ -155,7 +156,7 @@ python -m codetracer_python_recorder \
 - Supported selector domains: `pkg`, `file`, `obj` for scopes; `local`, `global`, `arg`, `ret`, `attr` for value policies. Match types default to `glob` and also accept `regex` or `literal` (e.g. `local:regex:^(metric|masked)_\w+$`).
 - Default discovery: `.codetracer/trace-filter.toml` next to the traced script. Chain additional files via CLI (`--trace-filter path_a --trace-filter path_b`), environment variable (`CODETRACER_TRACE_FILTER=path_a::path_b`), or Python helpers (`trace(..., trace_filter=[path_a, path_b])`). Later entries override earlier ones when selectors overlap.
 - A built-in `builtin-default` filter is always prepended. It skips CPython standard-library frames (e.g. `asyncio`, `threading`, `importlib`) while re-enabling third-party packages under `site-packages` (except helpers such as `_virtualenv.py`), and redacts common secrets (`password`, `token`, API keys, etc.) across locals/globals/args/returns/attributes. Project filters can loosen or tighten these defaults as required.
-- Runtime metadata captures the active chain under `trace_metadata.json -> trace_filter`, including per-kind redaction and drop counters. See `docs/onboarding/trace-filters.md` for the full DSL reference and examples.
+- The `.ct` container's metadata names the active filter chain. See `docs/onboarding/trace-filters.md` for the full DSL reference and examples.
 
 Example snippet:
 
@@ -195,10 +196,6 @@ Desktop installers add the wheel to `PYTHONPATH` before invoking the user’s
 interpreter. When embedding the recorder elsewhere, ensure the wheel (or its
 extracted site-packages directory) is discoverable on `sys.path` and run the CLI
 with the interpreter you want to trace.
-
-The CLI writes recorder metadata into `trace_metadata.json` describing the wheel
-version, target script, and diff preference so downstream tooling can make
-decisions without re-running the trace.
 
 ## Development benchmarks
 

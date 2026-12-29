@@ -4,7 +4,7 @@
 
 - Implements user story **US0028 – Configurable Python trace filters** (see `design-docs/US0028 - Configurable Python trace filters.md`).
 - Trace filters let callers decide which modules execute under tracing and which values are redacted before the recorder writes events.
-- Each filter file is TOML. Files can be chained to layer product defaults with per-project overrides. The runtime records the active filter summary in `trace_metadata.json`.
+- Each filter file is TOML. Files can be chained to layer product defaults with per-project overrides. The recording's metadata names the active filters.
 - The recorder always prepends a built-in **builtin-default** filter that (a) skips CPython standard-library frames (including `asyncio`/concurrency internals) while still allowing third-party packages under `site-packages` (except helper shims like `_virtualenv.py`) and (b) redacts common sensitive identifiers (passwords, tokens, API keys, etc.) across locals/globals/args/returns/attributes. Project filters and explicit overrides append after this baseline and can relax rules where needed.
 
 ## Filter Files
@@ -73,12 +73,7 @@
 
 ## Runtime Metadata
 
-- `trace_metadata.json` now exposes a `trace_filter` object containing:
-  - `filters` – ordered list of filter summaries (`name`, `version`, SHA-256 digest, absolute path).
-  - `stats.scopes_skipped` – total number of code objects blocked by `exec = "skip"`.
-  - `stats.value_redactions` – per-kind counts for redacted values (`argument`, `local`, `global`, `return`, `attribute`).
-  - `stats.value_drops` – per-kind counts for values removed entirely from the trace.
-- These counters help CI/quality tooling detect unexpectedly aggressive filters.
+- The `.ct` container's metadata holds the active filter chain, in the order it applies.
 
 ## Benchmarks and Guard Rails
 

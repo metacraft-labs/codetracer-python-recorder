@@ -54,8 +54,8 @@ All subclasses carry the same attributes, so existing handlers can migrate by ca
 
 `python -m codetracer_python_recorder` returns:
 
-- `0` when the recorder finishes cleanly, even if the traced script exits non-zero. The script's status is still recorded in `trace_metadata.json`, and a warning on stderr highlights the suppressed status.
-- `1` when a `RecorderError` bubbles out of startup or shutdown (policy failures, `require_trace`, flush/stop issues).
+- `0` when the recorder finishes cleanly, even if the traced script exits non-zero. A warning on stderr names the suppressed status.
+- `1` when a `RecorderError` bubbles out of startup or shutdown (policy failures, `require_trace`, flush/stop issues), and when the script ends with an uncaught exception (`130` for `KeyboardInterrupt`).
 - `2` when the CLI arguments are incomplete or invalid.
 
 Opt into mirroring the script's exit code with `--propagate-script-exit` (or `CODETRACER_PROPAGATE_SCRIPT_EXIT=true`). Use `--no-propagate-script-exit` to force suppression, even if the environment enables mirroring.
@@ -72,7 +72,7 @@ Control the feature through the policy layer:
 - Python: `configure_policy(io_capture_line_proxies=False)` toggles proxies, and `configure_policy(io_capture_fd_fallback=True)` enables the FD fallback.
 - Environment: set `CODETRACER_CAPTURE_IO=off`, `proxies`, or `proxies+fd` (`,` is also accepted) to match the CLI and Python helpers.
 
-Manual smoke check: `python -m codetracer_python_recorder examples/stdout_script.py` should report the proxied output while leaving the console live.
+Manual smoke check: `python -m codetracer_python_recorder examples/io_capture.py` should report the proxied output while leaving the console live.
 
 #### Troubleshooting replaced stdout/stderr
 
@@ -136,15 +136,15 @@ python src/trace.py <path to python file>
 ### codetracer-python-recorder (Rust-backed)
 
 A separate Python module implemented in Rust with PyO3 and built via maturin lives under:
-crates/codetracer-python-recorder/
+codetracer-python-recorder/
 
 Basic workflow:
 
 - Build/dev install the Rust module:
-  - maturin develop -m crates/codetracer-python-recorder/Cargo.toml
+  - check out `codetracer-trace-format` and `codetracer-trace-format-nim` beside this repository
+  - in the development shell: `just venv dev`
 - Use in Python:
-  - from codetracer_python_recorder import hello
-  - hello()
+  - `uv run python -m codetracer_python_recorder examples/hello.py`
 
 #### Testing & Coverage
 

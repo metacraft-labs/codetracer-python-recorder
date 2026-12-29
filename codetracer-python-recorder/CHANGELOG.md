@@ -23,6 +23,7 @@ This release follows the CLI convention CodeTracer's `ct record` uses for every 
 ### Added
 
 - `--version` / `-V`.
+- `CODETRACER_PYTHON_RECORDER_DISABLED=1` runs the program without recording it.
 - `--pytest ARGS...` and `--unittest ARGS...` record a test run; everything after the flag goes to the test framework. A built-in filter leaves out the framework's own code; `--no-framework-filters` turns it off.
 - WSGI and ASGI middleware (`codetracer_python_recorder.middleware`) record each HTTP request as a span in the recording.
 - Correlation markers: `mark_correlation_send` / `mark_correlation_recv` let a program declare where a value leaves it or arrives, so CodeTracer can follow the value from one recording into another.
@@ -34,6 +35,8 @@ This release follows the CLI convention CodeTracer's `ct record` uses for every 
 
 - The recorder registers with `sys.monitoring` on `DEBUGGER_ID` (0) instead of the hard-coded optimizer id 5. `CODETRACER_MONITORING_TOOL_ID`, `--monitoring-tool-id`, and `configure_policy(monitoring_tool_id=...)` pin an id in the documented range 0 through 5. When the preferred id is not pinned and is already in use, the recorder takes the next free id among 3 and 4. A pinned id that is taken, or a search with no free id left, fails with an error naming the tool that holds each conflicting id. The id is released when the session stops. `CODETRACER_MONITORING_TOOL_ID=auto` or `configure_policy(monitoring_tool_id="auto")` clears a pin.
 - The trace writer is the shared CTFS writer used by every CodeTracer recorder.
+- PyO3 is 0.29.3, rustls 0.23.46, serde_with 3.21.0, zstd 0.13.4, serde_json 1.0.157 and url 2.5.9.
+- For an argument of the wrong type, the `TypeError` names the argument in a note and no longer in its message.
 
 ### Fixed
 
@@ -41,6 +44,7 @@ This release follows the CLI convention CodeTracer's `ct record` uses for every 
 - A script that ends with an uncaught exception now records an `Error` event and its traceback, and the recording carries copies of the recorded sources.
 - `sys.exit()` and `sys.exit(None)` count as status 0, and `sys.exit("message")` prints the message to stderr and counts as status 1, as in `python script.py`. As before, the recorder returns the script's status only with `--propagate-script-exit`.
 - Output written to stderr is recorded as stderr, and captured output is attributed to the nearest frame that has a source file.
+- With `--io-capture=proxies+fd`, output written straight to file descriptors 1 and 2 is no longer lost when recording stops.
 - Module names: a file is never named after its package; a module whose name segment starts with a digit is named by its path; `sys.path` entries match only at a path separator, and entries that are not strings are skipped.
 - A call's entry step is the function's definition line.
 - The non-local monitoring callbacks (`RAISE`, `RERAISE`, `EXCEPTION_HANDLED`, `PY_UNWIND`, `PY_THROW`, `C_RETURN`, `C_RAISE`) can no longer return `sys.monitoring.DISABLE`, which CPython 3.12 and 3.13 reject with `ValueError`.
