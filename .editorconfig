@@ -109,6 +109,9 @@ indent_size = 2
 [/LICENSE]
 indent_size = unset
 
+[/codetracer-python-recorder/LICENSE]
+indent_size = unset
+
 # These two Rust files contain literal programs/continued strings.
 # Required whole-workspace cargo fmt --check validates Rust code indentation.
 [/codetracer-python-recorder/src/runtime/tracer/{runtime_tracer.rs,events.rs}]
