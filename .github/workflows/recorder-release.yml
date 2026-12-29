@@ -35,7 +35,8 @@ env:
 jobs:
   verify:
     name: Verify Tests (Linux)
-    runs-on: [self-hosted, linux, x64]
+    # Ephemeral: it compiles and runs the code under test.
+    runs-on: [self-hosted, linux, x64, ephemeral, incus]
     env:
       # The interpreter the steps below name, for every uv invocation:
       # `just test` makes several `uv run` calls, and each would otherwise
@@ -72,18 +73,14 @@ jobs:
       # .github/sibling-repos to ../<name> at the pinned commit. A release
       # built from a branch tip instead would not be the source that was
       # tested.
-      - name: Mint installation token for sibling clones
-        id: ci_token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
-
+      #
+      # The siblings this release builds against are public, so they are cloned
+      # with no credential, and no CI App token is minted in this workflow.
+      # clone-siblings reads the names from .github/sibling-repos
+      # and their revisions from this commit's repro.lock; with no token it
+      # installs no credential and clones anonymously.
       - name: Clone lock-pinned siblings
         uses: metacraft-labs/metacraft-github-actions/clone-siblings@dev
-        with:
-          gh-token: ${{ steps.ci_token.outputs.token }}
 
       - name: Setup Nix
         uses: metacraft-labs/devops-modules/.github/setup-nix@dev
@@ -91,9 +88,8 @@ jobs:
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
           substituters: ${{ vars.SUBSTITUTERS }}
           nix-github-token: ${{ secrets.GITHUB_TOKEN }}
-          attic-token: ${{ secrets.ATTIC_TOKEN }}
-          attic-cache: ${{ vars.ATTIC_CACHE }}
           attic-endpoint: ${{ vars.ATTIC_ENDPOINT }}
+          # Reads the caches only: a job that builds uploads nothing to them.
       - name: Prepare dev environment (Python 3.13)
         run: nix develop --command bash -c 'just venv dev'
       - name: Check the job's interpreter
@@ -133,7 +129,7 @@ jobs:
         # trace-format repository's cross checks instead.
         include:
           - name: linux-x86_64
-            os: [self-hosted, linux, x64]
+            os: [self-hosted, linux, x64, ephemeral, incus]
             publish-args: --release --interpreter python3.12 python3.13 --out dist
             nix-shell: ""
             smoke: true
@@ -144,10 +140,11 @@ jobs:
             # (codetracer_trace_writer_nim/nim_target.rs), and `--zig` gives
             # it the target C compiler; .#release-cross-aarch64 adds the
             # aarch64 Rust std.
-            os: [self-hosted, linux, x64]
+            os: [self-hosted, linux, x64, ephemeral, incus]
             publish-args: --release --target aarch64-unknown-linux-gnu --interpreter python3.12 python3.13 --out dist
             nix-shell: .#release-cross-aarch64
             smoke: false
+          # The macOS and Windows legs.
           - name: macos-aarch64
             os: [self-hosted, macos, arm64]
             publish-args: --release --out dist --interpreter python3.12 python3.13
@@ -177,18 +174,14 @@ jobs:
       # .github/sibling-repos to ../<name> at the pinned commit. A release
       # built from a branch tip instead would not be the source that was
       # tested.
-      - name: Mint installation token for sibling clones
-        id: ci_token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
-
+      #
+      # The siblings this release builds against are public, so they are cloned
+      # with no credential, and no CI App token is minted in this workflow.
+      # clone-siblings reads the names from .github/sibling-repos
+      # and their revisions from this commit's repro.lock; with no token it
+      # installs no credential and clones anonymously.
       - name: Clone lock-pinned siblings
         uses: metacraft-labs/metacraft-github-actions/clone-siblings@dev
-        with:
-          gh-token: ${{ steps.ci_token.outputs.token }}
 
       # The three steps below run in bash on every leg. The last release run
       # (31701060359, 2026-08-13) died on the Windows leg with "bash: command
@@ -269,9 +262,8 @@ jobs:
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
           substituters: ${{ vars.SUBSTITUTERS }}
           nix-github-token: ${{ secrets.GITHUB_TOKEN }}
-          attic-token: ${{ secrets.ATTIC_TOKEN }}
-          attic-cache: ${{ vars.ATTIC_CACHE }}
           attic-endpoint: ${{ vars.ATTIC_ENDPOINT }}
+          # Reads the caches only: a job that builds uploads nothing to them.
 
       - name: Build artefacts (Linux targets)
         # The wheels are built in the repo's nix dev shell, not in maturin's
@@ -304,20 +296,20 @@ jobs:
 
       - name: Install Python 3.12 (macOS)
         if: startsWith(matrix.name, 'macos-')
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
       - name: Install Python 3.13 (macOS)
         if: startsWith(matrix.name, 'macos-')
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
 
       - name: Install Python 3.12 (Windows)
         if: matrix.name == 'windows-amd64'
         id: win_py312
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
           architecture: "x64"
@@ -325,18 +317,24 @@ jobs:
       - name: Install Python 3.13 (Windows)
         if: matrix.name == 'windows-amd64'
         id: win_py313
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
           architecture: "x64"
 
-      - name: Install Cap'n Proto (macOS)
+      - name: Cap'n Proto from the flake (macOS)
+        # The capnp compiler the capnpc build script runs, from the flake's
+        # pinned nixpkgs (the Macs are nix-darwin hosts), not Homebrew's latest.
         if: startsWith(matrix.name, 'macos-')
-        run: brew install capnp
+        run: |
+          out=$(nix build --inputs-from . nixpkgs#capnproto --no-link --print-out-paths)
+          echo "$out/bin" >> "$GITHUB_PATH"
+          "$out/bin/capnp" --version
 
       - name: Install Cap'n Proto (Windows)
+        # Pinned by version (Chocolatey checks the package's own checksum).
         if: matrix.name == 'windows-amd64'
-        run: choco install -y capnproto
+        run: choco install -y capnproto --version=1.3.0
 
       - name: Install maturin (Windows)
         # Pinned with its hash (.github/release-requirements.txt): the only
@@ -348,12 +346,15 @@ jobs:
 
       - name: Build artefacts (macOS targets)
         if: startsWith(matrix.name, 'macos-')
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           command: build
           args: ${{ matrix.publish-args }}
           target: ${{ matrix.target }}
           working-directory: ${{ env.CRATE_DIR }}
+          # The maturin release the Windows leg pins too
+          # (.github/release-requirements.txt), not the action's latest.
+          maturin-version: v1.16.0
 
       - name: Build cp312 wheel (Windows)
         if: matrix.name == 'windows-amd64'
@@ -385,8 +386,25 @@ jobs:
         shell: bash
         run: python scripts/smoke_recorder_wheel.py --wheel-dir codetracer-python-recorder/dist "${{ steps.win_py312.outputs.python-path }}" "${{ steps.win_py313.outputs.python-path }}"
 
+      - name: Record the leg's SHA256 manifest
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/manifest"
+          case "$RUNNER_OS" in
+            Linux) py=(nix develop --command python3) ;;
+            Windows) py=(python) ;;
+            *) py=(python3) ;;
+          esac
+          "${py[@]}" scripts/release_manifest.py write --wheel-dir codetracer-python-recorder/dist --out "$RUNNER_TEMP/manifest/${{ matrix.name }}.sha256"
+      - name: Upload the manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sha256-${{ matrix.name }}
+          path: ${{ runner.temp }}/manifest/${{ matrix.name }}.sha256
+          if-no-files-found: error
+
       - name: Upload artefacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-${{ matrix.name }}
           path: |
@@ -519,6 +537,14 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
+      - name: Download the build legs' manifests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: sha256-*
+          path: manifests
+          merge-multiple: true
+      - name: The files are what the build legs made
+        run: python3 scripts/release_manifest.py check --wheel-dir dist --manifest-dir manifests
       - name: The files are the release
         run: |
           tag=""
@@ -556,6 +582,14 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
+      - name: Download the build legs' manifests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: sha256-*
+          path: manifests
+          merge-multiple: true
+      - name: The files are what the build legs made
+        run: python3 scripts/release_manifest.py check --wheel-dir dist --manifest-dir manifests
       - name: The files are the release
         run: python3 scripts/check_release_wheels.py --wheel-dir dist --tag "${GITHUB_REF#refs/tags/}"
       - name: Generate artifact attestation

@@ -43,6 +43,7 @@ PUBLISH_COMMAND_LINES = [
     re.compile(r'tag=""'),
     re.compile(r'if \[\[ \$GITHUB_REF == refs/tags/\* \]\]; then tag="--tag \$\{GITHUB_REF#refs/tags/\}"; fi'),
     re.compile(r'python3 scripts/check_release_wheels\.py --wheel-dir dist( \$tag| --tag "\$\{GITHUB_REF#refs/tags/\}")'),
+    re.compile(r'python3 scripts/release_manifest\.py check --wheel-dir dist --manifest-dir manifests'),
 ]
 ENVIRONMENTS = {"publish-testpypi": "testpypi", "publish-pypi": "pypi-production"}
 
@@ -142,6 +143,44 @@ def release_problems(workflow: dict) -> list[str]:
         problems.append("build: linux-aarch64 is not cross-built on x64")
     if legs.get("macos-x86_64", {}).get("target") != "x86_64":
         problems.append("build: no macOS x86_64 leg")
+    # No job names the CI token App's secrets: the siblings are public and cloned
+    # anonymously.
+    for name, job in jobs.items():
+        if "CI_TOKEN_PROVIDER_" in yaml.safe_dump(job):
+            problems.append(f"{name}: names a CI_TOKEN_PROVIDER_ secret")
+    # The jobs that build read the caches and upload nothing to them: no cache
+    # upload token where the code under test runs.
+    for name in ("verify", "build"):
+        if "ATTIC_TOKEN" in yaml.safe_dump(jobs.get(name, {})):
+            problems.append(f"{name}: names ATTIC_TOKEN")
+    # maturin is a pinned release on every leg (the macOS legs through the action).
+    for step in jobs.get("build", {}).get("steps") or []:
+        if str(step.get("uses", "")).startswith("PyO3/maturin-action@") and not re.fullmatch(
+            r"v\d+\.\d+\.\d+", str((step.get("with") or {}).get("maturin-version", ""))
+        ):
+            problems.append("build: maturin-action runs an unpinned maturin")
+    # Every action from outside the organisation, in every job, is pinned by commit.
+    for name, job in jobs.items():
+        for action in uses(job):
+            if not action.startswith("metacraft-labs/") and not PINNED.match(action.split(" #")[0]):
+                problems.append(f"{name}: third-party action {action} is not pinned by commit")
+    # What compiles the code under test runs on ephemeral runners where one exists (Linux).
+    if "ephemeral" not in (jobs.get("verify", {}).get("runs-on") or []):
+        problems.append("verify: not on an ephemeral runner")
+    for leg_name, leg in legs.items():
+        if leg_name.startswith("linux-") and "ephemeral" not in leg.get("os", []):
+            problems.append(f"build: {leg_name} not on an ephemeral runner")
+    # Each build leg records a manifest, and both publish jobs compare against it.
+    build_runs = runs(jobs.get("build", {}))
+    if not any("release_manifest.py write" in command for command in build_runs):
+        problems.append("build: no SHA256 manifest is recorded")
+    for name in sorted(PUBLISH_JOBS & set(jobs)):
+        if not any("release_manifest.py check" in command for command in runs(jobs[name])):
+            problems.append(f"{name}: does not compare the files with the build's manifests")
+    # capnp: never an unpinned package-manager install.
+    for command in build_runs:
+        if "brew install capnp" in command or ("choco install" in command and "capnproto" in command and "--version=" not in command):
+            problems.append("build: capnp is installed unpinned")
     # A tag on a commit that is not on stable is refused before anything is built.
     if not any("merge-base --is-ancestor" in command and "stable" in command for command in runs(jobs.get("verify", {}))):
         problems.append("verify: does not check that the tagged commit is on stable")
@@ -242,6 +281,64 @@ def _other_environment(w: dict) -> None:
     w["jobs"]["publish-pypi"]["environment"]["name"] = "pypi"
 
 
+def _floating_build_action(w: dict) -> None:
+    for s in w["jobs"]["build"]["steps"]:
+        if str(s.get("uses", "")).startswith("PyO3/maturin-action@"):
+            s["uses"] = "PyO3/maturin-action@v1"
+
+
+def _verify_on_shared_pool(w: dict) -> None:
+    w["jobs"]["verify"]["runs-on"] = ["self-hosted", "linux", "x64"]
+
+
+def _linux_leg_on_shared_pool(w: dict) -> None:
+    w["jobs"]["build"]["strategy"]["matrix"]["include"][0]["os"] = ["self-hosted", "linux", "x64"]
+
+
+def _no_manifest(w: dict) -> None:
+    w["jobs"]["build"]["steps"] = [s for s in w["jobs"]["build"]["steps"] if "release_manifest.py write" not in str(s.get("run", ""))]
+
+
+def _no_manifest_check(w: dict) -> None:
+    j = w["jobs"]["publish-testpypi"]
+    j["steps"] = [s for s in j["steps"] if "release_manifest.py check" not in str(s.get("run", ""))]
+
+
+def _unpinned_capnp(w: dict) -> None:
+    for s in w["jobs"]["build"]["steps"]:
+        if "choco install" in str(s.get("run", "")):
+            s["run"] = "choco install -y capnproto"
+
+
+def _ci_token_in_a_build_leg(w: dict) -> None:
+    w["jobs"]["build"]["steps"].insert(1, {
+        "name": "Mint installation token for sibling clones",
+        "id": "ci_token",
+        "uses": "actions/create-github-app-token@" + "f" * 40,
+        "with": {"app-id": "${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}", "private-key": "${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}"},
+    })
+
+
+def _upload_token_in(job: dict) -> None:
+    for s in job["steps"]:
+        if str(s.get("uses", "")).startswith("metacraft-labs/devops-modules/.github/setup-nix@"):
+            s["with"]["attic-token"] = "${{ secrets.ATTIC_TOKEN }}"
+
+
+def _upload_token_in_verify(w: dict) -> None:
+    _upload_token_in(w["jobs"]["verify"])
+
+
+def _upload_token_in_build(w: dict) -> None:
+    _upload_token_in(w["jobs"]["build"])
+
+
+def _floating_maturin(w: dict) -> None:
+    for s in w["jobs"]["build"]["steps"]:
+        if str(s.get("uses", "")).startswith("PyO3/maturin-action@"):
+            del s["with"]["maturin-version"]
+
+
 def _any_branch_tag(w: dict) -> None:
     w["jobs"]["verify"]["steps"] = [s for s in w["jobs"]["verify"]["steps"] if "merge-base" not in str(s.get("run", ""))]
 
@@ -268,6 +365,16 @@ BREAKAGES = [
     (_no_intel_mac, "no macOS x86_64 leg"),
     (_any_branch_tag, "tagged commit is on stable"),
     (_other_environment, "not in the environment pypi-production"),
+    (_floating_build_action, "third-party action"),
+    (_verify_on_shared_pool, "verify: not on an ephemeral runner"),
+    (_linux_leg_on_shared_pool, "linux-x86_64 not on an ephemeral runner"),
+    (_no_manifest, "no SHA256 manifest is recorded"),
+    (_no_manifest_check, "does not compare the files with the build's manifests"),
+    (_unpinned_capnp, "capnp is installed unpinned"),
+    (_ci_token_in_a_build_leg, "build: names a CI_TOKEN_PROVIDER_ secret"),
+    (_upload_token_in_verify, "verify: names ATTIC_TOKEN"),
+    (_upload_token_in_build, "build: names ATTIC_TOKEN"),
+    (_floating_maturin, "maturin-action runs an unpinned maturin"),
 ]
 
 

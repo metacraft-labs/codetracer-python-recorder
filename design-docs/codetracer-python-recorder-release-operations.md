@@ -21,17 +21,20 @@ and the Trusted Publishing setup.
      registered); macos-aarch64 and macos-x86_64, both on the ARM Macs; windows-amd64.
      Each CPython 3.12 and 3.13. No sdist (it cannot build on its own). Every leg
      that can run its own wheels installs each in a fresh virtual environment and
-     records a script with `--out-dir` (`scripts/smoke_recorder_wheel.py`).
+     records a script with `--out-dir` (`scripts/smoke_recorder_wheel.py`). Every leg
+     records a SHA256 manifest of its files and uploads it apart from them
+     (`scripts/release_manifest.py`).
   3. `check-wheels` – requires exactly the ten release wheels at the pyproject
      version, and for a tag that the tag names that version
      (`scripts/check_release_wheels.py`).
   4. `released-codetracer` – records with the CodeTracer release the recorder is
      published together with (`CODETRACER_RELEASE`), in a fresh Ubuntu 24.04
      container, with 0.3.0 as the negative control.
-  5. `publish-testpypi` – checks the downloaded files again and publishes them to
-     TestPyPI.
+  5. `publish-testpypi` – compares the downloaded files with the build legs'
+     manifests, checks them again and publishes them to TestPyPI.
   6. `publish-pypi` – runs for tag pushes once `publish-testpypi` has passed, in the
-     `pypi-production` environment, checks the downloaded files again, attests them
+     `pypi-production` environment, compares the downloaded files with the manifests,
+     checks them again, attests them
      and publishes them with PEP 740 attestations.
 - What protects the publishing token: only the two publish jobs can mint it (their own
   `id-token: write`; the workflow's default is `contents: read`), they run on ephemeral
