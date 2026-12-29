@@ -252,7 +252,7 @@ End-to-end coverage:
 
 ### Legal info
 
-LICENSE: MIT
+LICENSE: Apache-2.0 (see `LICENSE`). Releases up to and including 0.3.0 were published under the MIT licence.
 
 Copyright (c) 2025 Metacraft Labs Ltd
 

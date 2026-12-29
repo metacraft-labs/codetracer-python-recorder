@@ -7,7 +7,7 @@ name = "codetracer-pure-python-recorder"
 version = "0.1.0"
 description = "Test oracle for the CodeTracer Python recorder: writes JSON that the test suite compares with `ct print` of a production .ct recording. Not a production recorder; CodeTracer cannot open its output."
 authors = [{name = "Metacraft Labs Ltd"}]
-license = {text = "MIT"}
+license = {text = "Apache-2.0"}
 readme = "README.md"
 
 # This distribution has no compiled part, so unlike codetracer-python-recorder
@@ -39,7 +39,7 @@ requires-python = ">=3.10"
 # be published by accident. Versions published earlier stay on PyPI.
 classifiers = [
     "Private :: Do Not Upload",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.10",
