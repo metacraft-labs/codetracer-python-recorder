@@ -137,7 +137,7 @@ bench:
     uv run --group dev --group test pytest codetracer-python-recorder/tests/python/perf/test_trace_filter_perf.py -q
 
 py-test:
-    uv run --group dev --group test --group web pytest codetracer-python-recorder/tests/python codetracer-pure-python-recorder tests/test_ci_sibling_provisioning.py tests/test_ci_python_lanes.py
+    uv run --group dev --group test --group web pytest codetracer-python-recorder/tests/python codetracer-pure-python-recorder tests/test_ci_sibling_provisioning.py tests/test_ci_python_lanes.py tests/test_release_workflow.py
 
 lint: lint-rust lint-errors verify-cli-convention verify-ci-siblings lint-python-indentation lint-rust-format
 
@@ -198,12 +198,12 @@ coverage-python:
 # Build the module in release mode
 build:
     just venv
-    uv run --directory codetracer-python-recorder maturin build --release --sdist
+    uv run --directory codetracer-python-recorder maturin build --release
 
 # Build wheels for all target Python versions with maturin
 build-all:
     just venv
-    uv run --directory codetracer-python-recorder maturin build --release --sdist --interpreter {{PY_VERSIONS}}
+    uv run --directory codetracer-python-recorder maturin build --release --interpreter {{PY_VERSIONS}}
 
 # Smoke the built Rust wheels across versions using uv
 test-all:
@@ -244,7 +244,7 @@ check-released-codetracer wheel codetracer:
         target="/wheels/$(basename "$target")"
     fi
     "$engine" run --rm --pull=always -v "$PWD/scripts/check-released-codetracer.sh:/check.sh:ro" \
-        "${mounts[@]}" docker.io/library/ubuntu:24.04 sh /check.sh "$target" '{{codetracer}}'
+        "${mounts[@]}" docker.io/library/ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 sh /check.sh "$target" '{{codetracer}}'
 
 # Format Rust code
 format-rust:

@@ -20,6 +20,14 @@
     # our nixpkgs: its Nim comes from its own toolchains input, and that
     # repository's archive is built and tested against that package set.
     codetracer-trace-format-nim.url = "github:metacraft-labs/codetracer-trace-format-nim/agents";
+
+    # Only for the release workflow's linux-aarch64 wheel, cross-built on x86_64:
+    # a Rust toolchain with the aarch64-unknown-linux-gnu std (devShells
+    # .release-cross-aarch64). The default shell keeps nixpkgs' rustc.
+    fenix = {
+      url = "github:nix-community/fenix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -29,6 +37,7 @@
       pre-commit-hooks,
       codetracer-trace-format,
       codetracer-trace-format-nim,
+      fenix,
     }:
     let
       systems = [
@@ -496,6 +505,24 @@
               ${ownRepoOnly installGitHooks}
             '';
           };
+        }
+        # The default shell with a Rust that also has the aarch64 std, first on
+        # PATH, for the release workflow's linux-aarch64 leg: `maturin build
+        # --zig --target aarch64-unknown-linux-gnu` on an x86_64 runner. The
+        # trace-format build script compiles its Nim archive for that target.
+        // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          release-cross-aarch64 =
+            let
+              fenixPkgs = fenix.packages.${system};
+              crossRust = fenixPkgs.combine [
+                fenixPkgs.stable.cargo
+                fenixPkgs.stable.rustc
+                fenixPkgs.targets.aarch64-unknown-linux-gnu.stable.rust-std
+              ];
+            in
+            self.devShells.${system}.default.overrideAttrs (old: {
+              nativeBuildInputs = [ crossRust ] ++ (old.nativeBuildInputs or [ ]);
+            });
         }
       );
     };

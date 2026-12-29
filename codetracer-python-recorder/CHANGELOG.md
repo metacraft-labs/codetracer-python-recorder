@@ -18,6 +18,7 @@ This release follows the CLI convention CodeTracer's `ct record` uses for every 
 - `--trace-dir` is now `--out-dir` (short form `-o`). When it is not given, the recorder writes to `$CODETRACER_PYTHON_RECORDER_OUT_DIR`, and then to `./trace-out`.
 - The recorder writes one CTFS container (`<program>.ct`) and no JSON trace. `--format` and `CODETRACER_FORMAT` are removed; convert a recording with `ct print` to read it as JSON or text.
 - `trace_metadata.json` and the other JSON sidecars are no longer written; the metadata is inside the container.
+- No source archive (sdist) is published: it cannot build on its own. Wheels cover the platforms 0.3.0 had: Linux x86_64 and aarch64 (manylinux2014), macOS arm64 and x86_64, and Windows x86_64, each for CPython 3.12 and 3.13. On any other platform, `pip install` reports that no distribution matches.
 
 ### Added
 
@@ -84,6 +85,6 @@ This release follows the CLI convention CodeTracer's `ct record` uses for every 
 
 [Unreleased]: https://github.com/metacraft-labs/codetracer-python-recorder/compare/recorder-v0.4.0...HEAD
 [0.4.0]: https://github.com/metacraft-labs/codetracer-python-recorder/compare/recorder-v0.3.0...recorder-v0.4.0
-[0.3.0]: https://github.com/metacraft-labs/cpr-main/compare/recorder-v0.2.0...recorder-v0.3.0
-[0.2.0]: https://github.com/metacraft-labs/cpr-main/compare/recorder-v0.1.0...recorder-v0.2.0
-[0.1.0]: https://github.com/metacraft-labs/cpr-main/releases/tag/recorder-v0.1.0
+[0.3.0]: https://github.com/metacraft-labs/codetracer-python-recorder/compare/recorder-v0.2.0...recorder-v0.3.0
+[0.2.0]: https://github.com/metacraft-labs/codetracer-python-recorder/compare/recorder-v0.1.0...recorder-v0.2.0
+[0.1.0]: https://github.com/metacraft-labs/codetracer-python-recorder/releases/tag/recorder-v0.1.0

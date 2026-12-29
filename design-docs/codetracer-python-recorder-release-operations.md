@@ -7,19 +7,38 @@ and the Trusted Publishing setup.
 
 - Workflow file: `.github/workflows/recorder-release.yml`.
 - Triggers:
-  - `workflow_dispatch` – run the verify and build jobs without creating a tag.
-    Artefacts are produced; nothing is published unless `publish_testpypi` is set,
-    and then only to TestPyPI. PyPI is never published from a dispatch.
-  - `push` to tags matching `recorder-v*`.
+  - `workflow_dispatch` – run the verify, build and check jobs without creating a tag.
+    Artefacts are produced; nothing is published unless `publish_testpypi` is set
+    on a dispatch from `stable`, and then only to TestPyPI. PyPI is never published
+    from a dispatch.
+  - `push` to tags matching `recorder-v*`. `verify` refuses a tag whose commit is not
+    on `stable`, the release branch.
 - Job sequence:
-  1. `verify` (ubuntu) – prepares the dev environment via Nix, runs `just test`,
-     and confirms Python/Rust version parity.
-  2. `build` matrix (linux-x86_64, linux-aarch64, macos-universal2, windows-amd64) –
-     uses maturin to build wheels (and the sdist on linux-x86_64) and uploads artefacts.
-  3. `publish-testpypi` – aggregates artefacts, performs a Linux smoke install using
-     `scripts/select_recorder_artifact.py`, then publishes to TestPyPI.
-  4. `publish-pypi` – runs for tag pushes once `publish-testpypi` has passed, in the
-     `pypi-production` environment, reusing artefacts from earlier jobs.
+  1. `verify` – checks that a tagged commit is on `stable`, prepares the dev
+     environment via Nix, runs `just test`, and confirms Python/Rust version parity.
+  2. `build` matrix – the platforms of 0.3.0 on PyPI: linux-x86_64; linux-aarch64,
+     cross-built on the x64 runners with `maturin --zig` (no Linux ARM64 runner is
+     registered); macos-aarch64 and macos-x86_64, both on the ARM Macs; windows-amd64.
+     Each CPython 3.12 and 3.13. No sdist (it cannot build on its own). Every leg
+     that can run its own wheels installs each in a fresh virtual environment and
+     records a script with `--out-dir` (`scripts/smoke_recorder_wheel.py`).
+  3. `check-wheels` – requires exactly the ten release wheels at the pyproject
+     version, and for a tag that the tag names that version
+     (`scripts/check_release_wheels.py`).
+  4. `released-codetracer` – records with the CodeTracer release the recorder is
+     published together with (`CODETRACER_RELEASE`), in a fresh Ubuntu 24.04
+     container, with 0.3.0 as the negative control.
+  5. `publish-testpypi` – checks the downloaded files again and publishes them to
+     TestPyPI.
+  6. `publish-pypi` – runs for tag pushes once `publish-testpypi` has passed, in the
+     `pypi-production` environment, checks the downloaded files again, attests them
+     and publishes them with PEP 740 attestations.
+- What protects the publishing token: only the two publish jobs can mint it (their own
+  `id-token: write`; the workflow's default is `contents: read`), they run on ephemeral
+  runners, every action
+  they use is pinned by commit, and they download the build's artefacts and build
+  nothing. The third-party code `released-codetracer` runs (CodeTracer's .deb, pip
+  packages) is held in its throw-away container on an ephemeral runner.
 
 ## Trusted Publishing configuration
 

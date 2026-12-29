@@ -19,8 +19,10 @@
 #
 #   check-released-codetracer.sh <recorder> <codetracer-version>
 #
-#   <recorder>            what `pip install` gets: a wheel path, or a
-#                         requirement such as codetracer_python_recorder==0.4.0
+#   <recorder>            what `pip install` gets: a wheel path, a
+#                         requirement such as codetracer_python_recorder==0.4.0,
+#                         or a requirements file (*.txt), installed with
+#                         --require-hashes so each line must carry its hash
 #   <codetracer-version>  a CodeTracer release tag, e.g. 26.10.1
 #
 # CODETRACER_CHECK_EXPECT=fail inverts the verdict, for the negative control.
@@ -76,24 +78,42 @@ gpg --batch --with-colons --fingerprint | grep -q "^fpr:::::::::$RELEASE_KEY_FPR
     echo "the release key at $RELEASE_KEY_URL is not $RELEASE_KEY_FPR" >&2
     exit 1
 }
-# The signature must be by THE pinned key: a key file that carried a second
-# key would otherwise let that key sign the sums. VALIDSIG names the signing
-# key in its 3rd field and its primary key in its 12th
-# (https://github.com/gpg/gnupg/blob/master/doc/DETAILS, "VALIDSIG").
-gpg --batch --status-fd 1 --verify SHA256SUMS.asc SHA256SUMS >gpg-status.txt
-awk -v fpr="$RELEASE_KEY_FPR" '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && ($3 == fpr || $12 == fpr) { ok = 1 } END { exit !ok }' gpg-status.txt || {
-        echo "SHA256SUMS is not signed by the CodeTracer release key $RELEASE_KEY_FPR" >&2
+# The signature must be a GOOD one by THE pinned key, and neither the key nor
+# the signature may be expired or revoked. VALIDSIG names the signing key in its
+# 3rd field and its primary key in its 12th; a signature by an expired or revoked
+# key is reported as EXPKEYSIG / REVKEYSIG instead of GOODSIG, an expired
+# signature as EXPSIG, and KEYEXPIRED / KEYREVOKED may accompany either
+# (https://github.com/gpg/gnupg/blob/master/doc/DETAILS, "Status codes"). A key
+# file that carried a second key would otherwise let that key sign the sums.
+gpg --batch --status-fd 1 --verify SHA256SUMS.asc SHA256SUMS >gpg-status.txt || true
+awk -v fpr="$RELEASE_KEY_FPR" '
+    $1 != "[GNUPG:]" { next }
+    $2 == "GOODSIG" { good = 1 }
+    $2 == "VALIDSIG" && ($3 == fpr || $12 == fpr) { valid = 1 }
+    $2 ~ /^(EXPKEYSIG|REVKEYSIG|EXPSIG|BADSIG|ERRSIG|KEYEXPIRED|KEYREVOKED)$/ { bad = bad " " $2 }
+    END { if (bad != "") print "refused:" bad > "/dev/stderr"; exit !(good && valid && bad == "") }
+' gpg-status.txt || {
+        echo "SHA256SUMS is not validly signed by the CodeTracer release key $RELEASE_KEY_FPR" >&2
         cat gpg-status.txt >&2
         exit 1
 }
-grep "  $DEB\$" SHA256SUMS | sha256sum -c -
+# The line for exactly this file name (a literal comparison, no pattern), and
+# exactly one such line.
+awk -v name="$DEB" '$2 == name || $2 == "*" name { print; n++ } END { exit n != 1 }' SHA256SUMS >deb.sha256 || {
+        echo "SHA256SUMS does not hold exactly one line for $DEB" >&2
+        exit 1
+}
+sha256sum -c deb.sha256
 $SUDO apt-get install -y -q "./$DEB"
 ct --version
 
 say "a virtual environment with the recorder: $RECORDER"
 python3 -m venv venv
 . venv/bin/activate
-python -m pip install --quiet "$RECORDER"
+case $RECORDER in
+*.txt) python -m pip install --quiet --require-hashes -r "$RECORDER" ;;
+*) python -m pip install --quiet "$RECORDER" ;;
+esac
 python -m pip show codetracer_python_recorder | grep -E '^(Name|Version):'
 
 cat >app.py <<'PY'

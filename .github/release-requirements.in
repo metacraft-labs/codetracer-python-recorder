@@ -1,0 +1,5 @@
+# The packages the release workflow installs from PyPI for a build: maturin on
+# the Windows leg (the other legs take it from the Nix dev shell or the
+# maturin action). Pinned with hashes in release-requirements.txt, installed
+# with `pip install --require-hashes --only-binary :all:`.
+maturin==1.16.0

@@ -8,13 +8,13 @@ on:
     inputs:
       publish_testpypi:
         description: >-
-          Also publish the built artefacts to TestPyPI. Default is a
+          Also publish the built artefacts to TestPyPI; honoured only for a
+          dispatch from `stable`, the release branch. Default is a
           build-only validation run (verify + build all matrix legs +
-          upload artefacts) that publishes NOTHING — use it to confirm a
-          workflow or runner change (e.g. the native [self-hosted, linux, arm64]
-          wheel build) still produces wheels without risking a release.
-          PyPI (production) is never published from a manual dispatch;
-          only a `recorder-v*` tag push does that.
+          check + upload artefacts) that publishes NOTHING — use it to
+          confirm a workflow or runner change still produces wheels without
+          risking a release. PyPI (production) is never published from a
+          manual dispatch; only a `recorder-v*` tag push does that.
         type: boolean
         default: false
 
@@ -42,7 +42,27 @@ jobs:
       # re-resolve `.python-version` (3.12) and recreate `.venv` on it.
       UV_PYTHON: "3.13"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          # The whole history (without file contents), for the release-branch
+          # check below.
+          fetch-depth: 0
+          filter: blob:none
+
+      # A release is made from `stable`, the repository's default and release
+      # branch: a tag on a commit that `stable` does not contain is refused
+      # before anything is built. The repository's tag ruleset (see
+      # design-docs/codetracer-python-recorder-release-operations.md) limits
+      # who can create a `recorder-v*` tag at all; this step limits where.
+      - name: The tagged commit is on stable
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          git fetch --no-tags --filter=blob:none origin +refs/heads/stable:refs/remotes/origin/stable
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/stable; then
+            echo "::error::$GITHUB_REF ($GITHUB_SHA) is not on stable; a release is tagged on a commit of stable"
+            exit 1
+          fi
 
       # The recorder crate path-depends on the codetracer-trace-format
       # sibling (codetracer_ctfs / codetracer_trace_* at ../../) and its
@@ -103,31 +123,51 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The platforms of 0.3.0 on PyPI: Linux x86_64 and aarch64, macOS
+        # arm64 and x86_64, Windows amd64, each for CPython 3.12 and 3.13.
+        # No sdist: it cannot build on its own (the crate path-depends on the
+        # trace-format siblings and needs a Nim compiler), so publishing one
+        # would turn "no wheel for this platform" into a failed build.
+        # `smoke` says whether the leg can run its own wheels; the two cross
+        # legs cannot, and are checked by tests/test_release_workflow.py and the
+        # trace-format repository's cross checks instead.
         include:
           - name: linux-x86_64
             os: [self-hosted, linux, x64]
-            build-sdist: true
-            publish-args: --release --sdist --interpreter python3.12 python3.13 --out dist
-            manylinux: 2014
-            target: ""
-          - name: linux-aarch64
-            os: [self-hosted, linux, arm64]
-            build-sdist: false
             publish-args: --release --interpreter python3.12 python3.13 --out dist
-            manylinux: 2014
-            target: ""
+            nix-shell: ""
+            smoke: true
+          - name: linux-aarch64
+            # Cross-built on x64: no Linux ARM64 runner is registered (the
+            # last release run waited 24 h for one). The trace-format build
+            # script compiles its Nim archive for Cargo's target
+            # (codetracer_trace_writer_nim/nim_target.rs), and `--zig` gives
+            # it the target C compiler; .#release-cross-aarch64 adds the
+            # aarch64 Rust std.
+            os: [self-hosted, linux, x64]
+            publish-args: --release --target aarch64-unknown-linux-gnu --interpreter python3.12 python3.13 --out dist
+            nix-shell: .#release-cross-aarch64
+            smoke: false
           - name: macos-aarch64
             os: [self-hosted, macos, arm64]
-            build-sdist: false
             publish-args: --release --out dist --interpreter python3.12 python3.13
             target: aarch64
+            smoke: true
+          - name: macos-x86_64
+            # The Intel Mac wheel, built on the ARM Macs: clang targets both
+            # CPUs, and the trace-format build script passes Nim `-arch x86_64`.
+            os: [self-hosted, macos, arm64]
+            publish-args: --release --out dist --interpreter python3.12 python3.13
+            target: x86_64
+            smoke: false
           - name: windows-amd64
             os: [self-hosted, windows, x64]
-            build-sdist: false
             publish-args: --release --out dist
-            target: ""
+            smoke: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # The recorder crate path-depends on the codetracer-trace-format
       # sibling (codetracer_ctfs / codetracer_trace_* at ../../) and its
@@ -246,7 +286,8 @@ jobs:
         # 2.17 (the floor Rust >=1.64 needs). zstd is statically built from
         # source and capnp is pure-Rust, so glibc is the only runtime dep;
         # maturin bundles anything else auditwheel-style. zig + cargo-zigbuild
-        # come from nixpkgs.
+        # come from the flake's pinned nixpkgs (`--inputs-from .`), not the
+        # floating registry: zig compiles and links the aarch64 Nim archive too.
         #
         # `unset _PYTHON_HOST_PLATFORM` is essential: nixpkgs' python exports
         # it (=linux-<arch>), and maturin honors it, overriding the tag to a
@@ -254,10 +295,10 @@ jobs:
         # Unsetting it lets maturin compute the real manylinux_2_17 tag.
         if: startsWith(matrix.name, 'linux-')
         run: |
-          nix develop --command bash -c '
+          nix develop ${{ matrix.nix-shell }} --command bash -c '
             unset _PYTHON_HOST_PLATFORM
             cd codetracer-python-recorder
-            nix shell nixpkgs#zig nixpkgs#cargo-zigbuild --command \
+            nix shell --inputs-from . nixpkgs#zig nixpkgs#cargo-zigbuild --command \
               maturin build ${{ matrix.publish-args }} --zig --compatibility manylinux2014
           '
 
@@ -298,11 +339,12 @@ jobs:
         run: choco install -y capnproto
 
       - name: Install maturin (Windows)
+        # Pinned with its hash (.github/release-requirements.txt): the only
+        # package this workflow installs from PyPI for a build.
         if: matrix.name == 'windows-amd64'
         shell: pwsh
         run: |
-          & "${{ steps.win_py312.outputs.python-path }}" -m pip install --upgrade pip
-          & "${{ steps.win_py312.outputs.python-path }}" -m pip install "maturin>=1.5,<2"
+          & "${{ steps.win_py312.outputs.python-path }}" -m pip install --require-hashes --only-binary :all: -r .github/release-requirements.txt
 
       - name: Build artefacts (macOS targets)
         if: startsWith(matrix.name, 'macos-')
@@ -327,6 +369,22 @@ jobs:
         working-directory: ${{ env.CRATE_DIR }}
         run: maturin build --release --out dist --interpreter "$env:PYTHON"
 
+      # Every wheel this leg can run is installed in a fresh virtual
+      # environment and records a script with `--out-dir`, as `ct record`
+      # starts it (scripts/smoke_recorder_wheel.py). A `--help` smoke passed
+      # for 0.3.0, which no CodeTracer of 26.10 or later can start.
+      - name: Record with the built wheels (Linux)
+        if: matrix.smoke && startsWith(matrix.name, 'linux-')
+        run: |
+          nix develop --command bash -c 'unset PYTHONPATH; python3 scripts/smoke_recorder_wheel.py --wheel-dir codetracer-python-recorder/dist python3.12 python3.13'
+      - name: Record with the built wheels (macOS)
+        if: matrix.smoke && startsWith(matrix.name, 'macos-')
+        run: python3 scripts/smoke_recorder_wheel.py --wheel-dir codetracer-python-recorder/dist python3.12 python3.13
+      - name: Record with the built wheels (Windows)
+        if: matrix.smoke && matrix.name == 'windows-amd64'
+        shell: bash
+        run: python scripts/smoke_recorder_wheel.py --wheel-dir codetracer-python-recorder/dist "${{ steps.win_py312.outputs.python-path }}" "${{ steps.win_py313.outputs.python-path }}"
+
       - name: Upload artefacts
         uses: actions/upload-artifact@v4
         with:
@@ -334,6 +392,39 @@ jobs:
           path: |
             codetracer-python-recorder/dist/*
           if-no-files-found: error
+
+  check-wheels:
+    # Exactly the files to publish: one wheel per CPython (3.12, 3.13) and
+    # platform (manylinux2014 x86_64 and aarch64, macOS arm64 and x86_64,
+    # Windows amd64) at the pyproject version, and nothing else
+    # (scripts/check_release_wheels.py). A file on PyPI can never be replaced,
+    # so a missing, extra or mislabelled one stops the release here. The
+    # publish jobs run the same check again on what they downloaded.
+    name: Check the release files
+    needs: build
+    permissions:
+      contents: read
+    runs-on: [self-hosted, linux, x64, ephemeral, incus]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Download every artefact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: The files are the release
+        run: |
+          ls -l dist
+          tag=""
+          if [[ $GITHUB_REF == refs/tags/* ]]; then tag="--tag ${GITHUB_REF#refs/tags/}"; fi
+          python3 scripts/check_release_wheels.py --wheel-dir dist $tag
 
   released-codetracer:
     # The wheel this run built, installed the way the Python guide says, on a
@@ -343,7 +434,7 @@ jobs:
     # and still could not record with CodeTracer 26.10.1, which starts it with
     # `--out-dir`: no test had put the two releases together.
     name: Record with the released CodeTracer it ships with
-    needs: build
+    needs: check-wheels
     # Read only, stated here as well as at the top: it installs third-party
     # packages and runs them, so it must never get `id-token: write`. It has
     # no environment, uploads nothing, and only reads the artefacts the
@@ -372,11 +463,11 @@ jobs:
             echo "::error::CODETRACER_RELEASE is empty: name the CodeTracer release this recorder is published with (job released-codetracer)."
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Download the Linux x86_64 artefacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dist-linux-x86_64
           path: dist
@@ -386,58 +477,55 @@ jobs:
           docker run --rm --pull=always \
             -v "$PWD/scripts/check-released-codetracer.sh:/check.sh:ro" \
             -v "$PWD/dist:/wheels:ro" \
-            ubuntu:24.04 sh /check.sh "/wheels/$WHEEL" "$CODETRACER_RELEASE"
+            ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 sh /check.sh "/wheels/$WHEEL" "$CODETRACER_RELEASE"
       - name: Negative control, the check fails for recorder 0.3.0
         # Without this, a check that passed for any recorder would pass here
         # too. 0.3.0 does not accept `--out-dir`, so no CodeTracer that starts
-        # the recorder with it can record with 0.3.0.
+        # the recorder with it can record with 0.3.0. Installed by its hash
+        # (the cp312 manylinux x86_64 wheel on PyPI), so the control is always
+        # that exact file.
         run: |
+          printf '%s\n' 'codetracer_python_recorder==0.3.0 --hash=sha256:50214c54da67c1ffd418cc9c12b50c31d248da5bfda8e4f9609f17ed524ed298' > requirements-0.3.0.txt
           docker run --rm \
             -v "$PWD/scripts/check-released-codetracer.sh:/check.sh:ro" \
+            -v "$PWD/requirements-0.3.0.txt:/requirements-0.3.0.txt:ro" \
             -e CODETRACER_CHECK_EXPECT=fail \
-            ubuntu:24.04 sh /check.sh codetracer_python_recorder==0.3.0 "$CODETRACER_RELEASE"
+            ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 sh /check.sh /requirements-0.3.0.txt "$CODETRACER_RELEASE"
 
   publish-testpypi:
     name: Publish to TestPyPI
-    needs: [build, released-codetracer]
-    # Publish on a real tag push, or on a manual dispatch only when the
-    # operator explicitly opts in. A plain workflow_dispatch is a build-only
-    # validation run (verify + build + upload artefacts) that publishes
-    # nothing.
-    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish_testpypi)
-    runs-on: [self-hosted, linux, x64]
+    needs: [check-wheels, released-codetracer]
+    # Publish on a real tag push, or on a manual dispatch from `stable` only
+    # when the operator explicitly opts in. A plain workflow_dispatch is a
+    # build-only validation run that publishes nothing.
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish_testpypi && github.ref == 'refs/heads/stable')
+    # An ephemeral runner.
+    runs-on: [self-hosted, linux, x64, ephemeral, incus]
     environment:
       name: testpypi
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Download artefacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: dist-*
           path: dist
           merge-multiple: true
-      - name: Inspect artefacts
-        run: ls -R dist
-      - name: Install maturin
+      - name: The files are the release
         run: |
-          python3 -m pip install --upgrade pip "maturin>=1.5,<2"
-      - name: Python smoke install (Linux wheel)
-        run: |
-          python3 scripts/check_recorder_version.py
-          FILE=$(python3 scripts/select_recorder_artifact.py --wheel-dir dist --mode wheel --platform linux)
-          python3 -m venv .smoke
-          . .smoke/bin/activate
-          pip install --upgrade pip
-          pip install "$FILE"
-          python -m codetracer_python_recorder --help
+          tag=""
+          if [[ $GITHUB_REF == refs/tags/* ]]; then tag="--tag ${GITHUB_REF#refs/tags/}"; fi
+          python3 scripts/check_release_wheels.py --wheel-dir dist $tag
       - name: Publish to TestPyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
           packages-dir: dist
@@ -446,7 +534,8 @@ jobs:
     name: Publish to PyPI
     needs: publish-testpypi
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: [self-hosted, linux, x64]
+    # An ephemeral runner, as publish-testpypi.
+    runs-on: [self-hosted, linux, x64, ephemeral, incus]
     environment:
       name: pypi-production
       url: https://pypi.org/project/codetracer-python-recorder/
@@ -455,21 +544,28 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Download artefacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: dist-*
           path: dist
           merge-multiple: true
+      - name: The files are the release
+        run: python3 scripts/check_release_wheels.py --wheel-dir dist --tag "${GITHUB_REF#refs/tags/}"
       - name: Generate artifact attestation
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: "dist/*"
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist
+          # PEP 740 attestations for each file (the action's default since
+          # v1.11.0), stated so a change of default cannot drop them.
+          attestations: true

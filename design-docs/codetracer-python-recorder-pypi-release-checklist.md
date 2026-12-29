@@ -13,7 +13,7 @@
      `UV_PYTHON=3.13 just venv dev check-python 3.13 test` for each other supported
      interpreter (`UV_PYTHON` must cover the whole session: a `-p` given to one `uv`
      command is dropped by the next `uv run`).
-   - Build wheels and sdist (`just build` or `maturin build --release --sdist`) and perform a smoke install in a clean virtualenv (`python -m pip install dist/*.whl` and run `python -m codetracer_python_recorder --help`).
+   - Build the wheels (`just build`; no sdist is published, since it cannot build on its own) and check them: `python3 scripts/check_release_wheels.py --wheel-dir <dir with every leg's wheels>` requires exactly the ten release wheels, and `python3 scripts/smoke_recorder_wheel.py --wheel-dir <dir> python3.12 python3.13` installs each wheel this machine can run in a fresh virtualenv and records a script with `--out-dir`. The workflow runs both.
    - Record with the CodeTracer release this recorder ships with: `just check-released-codetracer <linux cp312 wheel> <codetracer-version>` follows the Python guide on a fresh Ubuntu 24.04 and needs a recording. Set `CODETRACER_RELEASE` in the workflow's `released-codetracer` job to that release; the job runs the same check, and publishing waits for it. A `--help` smoke does not show that `ct record` can start the recorder: 0.3.0 passed it and could not record with CodeTracer 26.10.1.
 4. **Prepare the release tag**
    - Commit changes following Conventional Commits (`feat:`/`fix:` etc.).
