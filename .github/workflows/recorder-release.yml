@@ -144,21 +144,28 @@ jobs:
             publish-args: --release --target aarch64-unknown-linux-gnu --interpreter python3.12 python3.13 --out dist
             nix-shell: .#release-cross-aarch64
             smoke: false
-          # The macOS and Windows legs.
+          # The macOS legs are a temporary exception to building on our own
+          # runners. Legs: macos-aarch64 and macos-x86_64, on GitHub's hosted
+          # Apple Silicon Mac, which is a new virtual machine for every job.
+          # Owner: CodeTracer release engineering. Follow-up: codetracer-pm
+          # issues/2026-12-31-build-the-macos-release-wheels-on-our-own-single-use-macs-again.md
+          # The label names one macOS version, because `macos-latest` changes
+          # on its own.
           - name: macos-aarch64
-            os: [self-hosted, macos, arm64]
+            os: macos-26
             publish-args: --release --out dist --interpreter python3.12 python3.13
             target: aarch64
             smoke: true
           - name: macos-x86_64
             # The Intel Mac wheel, built on the ARM Macs: clang targets both
             # CPUs, and the trace-format build script passes Nim `-arch x86_64`.
-            os: [self-hosted, macos, arm64]
+            os: macos-26
             publish-args: --release --out dist --interpreter python3.12 python3.13
             target: x86_64
             smoke: false
           - name: windows-amd64
-            os: [self-hosted, windows, x64]
+            # `ephemeral`: a guest made for this job and deleted after it.
+            os: [self-hosted, windows, x64, ephemeral]
             publish-args: --release --out dist
             smoke: true
     steps:
@@ -265,6 +272,12 @@ jobs:
           attic-endpoint: ${{ vars.ATTIC_ENDPOINT }}
           # Reads the caches only: a job that builds uploads nothing to them.
 
+      - name: Setup Nix (macOS)
+        # The hosted Mac has no Nix. This action installs the pinned Nix with a
+        # pinned installer. No extra cache and no token: cache.nixos.org only.
+        if: startsWith(matrix.name, 'macos-')
+        uses: metacraft-labs/metacraft-github-actions/setup-nix@dev
+
       - name: Build artefacts (Linux targets)
         # The wheels are built in the repo's nix dev shell, not in maturin's
         # manylinux container (this was written when the eph-linux-* runners
@@ -322,14 +335,17 @@ jobs:
           python-version: "3.13"
           architecture: "x64"
 
-      - name: Cap'n Proto from the flake (macOS)
-        # The capnp compiler the capnpc build script runs, from the flake's
-        # pinned nixpkgs (the Macs are nix-darwin hosts), not Homebrew's latest.
+      - name: Cap'n Proto and Nim from the flake (macOS)
+        # The capnp compiler the capnpc build script runs, and the nim and
+        # nimble the trace-format build script runs, from the flake's pinned
+        # nixpkgs (as on the Linux legs), not Homebrew's latest.
         if: startsWith(matrix.name, 'macos-')
         run: |
-          out=$(nix build --inputs-from . nixpkgs#capnproto --no-link --print-out-paths)
-          echo "$out/bin" >> "$GITHUB_PATH"
-          "$out/bin/capnp" --version
+          for tool in capnproto:capnp nim:nim nimble:nimble; do
+            out=$(nix build --inputs-from . "nixpkgs#${tool%:*}" --no-link --print-out-paths)
+            echo "$out/bin" >> "$GITHUB_PATH"
+            "$out/bin/${tool#*:}" --version
+          done
 
       - name: Install Cap'n Proto (Windows)
         # Pinned by version (Chocolatey checks the package's own checksum).
@@ -369,6 +385,19 @@ jobs:
           PYTHON: ${{ steps.win_py313.outputs.python-path }}
         working-directory: ${{ env.CRATE_DIR }}
         run: maturin build --release --out dist --interpreter "$env:PYTHON"
+
+      # The processor and the minimum macOS version are read from the library
+      # in each wheel, not from the wheel's name. The two cross legs cannot run
+      # their wheels, so this is their check; Windows runs its own below.
+      - name: The built libraries fit the leg (macOS and Linux)
+        if: matrix.name != 'windows-amd64'
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) py=(nix develop --command python3) ;;
+            *) py=(python3) ;;
+          esac
+          "${py[@]}" scripts/check_wheel_binaries.py --leg "${{ matrix.name }}" --wheel-dir codetracer-python-recorder/dist
 
       # Every wheel this leg can run is installed in a fresh virtual
       # environment and records a script with `--out-dir`, as `ct record`
@@ -459,7 +488,7 @@ jobs:
     # publish jobs download from the build jobs.
     permissions:
       contents: read
-    # Self-hosted like every job here. The runner image provides the Docker
+    # Self-hosted like every Linux job here. The runner image provides the Docker
     # daemon the fresh Ubuntu comes from: codetracer's appimage-cross-distro
     # job runs its distro matrix the same way since the runner images were
     # consolidated (codetracer 1291fb97c, 2026-09-05).

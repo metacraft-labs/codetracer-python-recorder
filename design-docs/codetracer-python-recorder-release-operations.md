@@ -18,7 +18,7 @@ and the Trusted Publishing setup.
      environment via Nix, runs `just test`, and confirms Python/Rust version parity.
   2. `build` matrix – the platforms of 0.3.0 on PyPI: linux-x86_64; linux-aarch64,
      cross-built on the x64 runners with `maturin --zig` (no Linux ARM64 runner is
-     registered); macos-aarch64 and macos-x86_64, both on the ARM Macs; windows-amd64.
+     registered); macos-aarch64 and macos-x86_64, both on an ARM Mac; windows-amd64.
      Each CPython 3.12 and 3.13. No sdist (it cannot build on its own). Every leg
      that can run its own wheels installs each in a fresh virtual environment and
      records a script with `--out-dir` (`scripts/smoke_recorder_wheel.py`). Every leg
@@ -42,6 +42,25 @@ and the Trusted Publishing setup.
   they use is pinned by commit, and they download the build's artefacts and build
   nothing. The third-party code `released-codetracer` runs (CodeTracer's .deb, pip
   packages) is held in its throw-away container on an ephemeral runner.
+
+- Where the wheels are built: every build leg names a machine that is used for that
+  one job only. The Linux and Windows legs run on our own guests, made for the job and
+  deleted after it; their label `ephemeral` asks for such a guest. The two macOS legs run
+  on GitHub's hosted Apple Silicon runner `macos-26`, a new virtual machine for each job.
+  That is a temporary exception to building on our own runners; its owner is CodeTracer
+  release engineering, and the follow-up is codetracer-pm
+  `issues/2026-12-31-build-the-macos-release-wheels-on-our-own-single-use-macs-again.md`.
+  `tests/test_release_workflow.py` fails when a job of the workflow, or a leg of its build
+  matrix, does not name such a machine.
+- What is checked in the wheels: `scripts/check_release_wheels.py` reads the files' names
+  only. `scripts/check_wheel_binaries.py` reads the library inside each macOS and Linux
+  wheel, on the leg that built it. On macOS it checks the processor, that the minimum macOS
+  version is not higher than the wheel's name says (11.0 for arm64, 10.12 for x86_64), and
+  that no function is missing from it except Python's own. On Linux it checks the
+  processor only, and that is all that is checked of the library of linux-aarch64, which
+  cannot run its own wheel.
+- When GitHub retires `macos-26`, change the label in the workflow and in the test
+  together, and start a build-only run.
 
 ## Trusted Publishing configuration
 
