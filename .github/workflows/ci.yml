@@ -52,6 +52,7 @@ jobs:
           # The job's own token, which can only read: every repository the job
           # reads is public.
           gh-token: ${{ github.token }}
+          repositories: codetracer-python-recorder
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
           attic-token: ${{ github.event_name != 'pull_request' && (secrets.ATTIC_PULL_TOKEN || secrets.ATTIC_TOKEN) || secrets.ATTIC_PULL_TOKEN }}
@@ -213,6 +214,7 @@ jobs:
           # The job's own token, which can only read: every repository the job
           # reads is public.
           gh-token: ${{ github.token }}
+          repositories: codetracer-python-recorder
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
           attic-token: ${{ github.event_name != 'pull_request' && (secrets.ATTIC_PULL_TOKEN || secrets.ATTIC_TOKEN) || secrets.ATTIC_PULL_TOKEN }}

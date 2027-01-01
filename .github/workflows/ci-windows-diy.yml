@@ -58,6 +58,7 @@ jobs:
           # The job's own token, which can only read: every repository the job
           # reads is public.
           gh-token: ${{ github.token }}
+          repositories: codetracer-python-recorder
 
       - name: just build
         run: dev-exec just build
